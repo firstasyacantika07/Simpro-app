@@ -1,0 +1,1077 @@
+import { useEffect, useState, useMemo, useCallback } from 'react';
+import {
+    Building2,
+    Users,
+    TrendingUp,
+    Package,
+    FileSpreadsheet,
+    Mail,
+    Plus,
+    Trash2,
+    Save,
+    Download,
+    CheckCircle2,
+    Clock,
+    AlertCircle,
+    UserMinus,
+    RefreshCw,
+} from 'lucide-react';
+import {
+    ResponsiveContainer,
+    BarChart,
+    Bar,
+    AreaChart,
+    Area,
+    XAxis,
+    YAxis,
+    CartesianGrid,
+    Tooltip,
+    Legend,
+} from 'recharts';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import apiClient from '../../api/axiosClient';
+import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
+import PermissionGuard from '../../components/workspace/PermissionGuard';
+
+const INVITE_ROLES = [
+    'Admin Proyek',
+    'QS (Quantity Surveyor)',
+    'Logistik',
+    'Staff Proyek',
+    'Project Manager',
+];
+
+export default function ProjectManagerPages({ section = 'overview' }) {
+    const {
+        projectId,
+        project,
+        buildings,
+        hasPermission,
+        refreshWorkspace,
+    } = useProjectWorkspace();
+
+    const [progressList, setProgressList] = useState([]);
+    const [mosList, setMosList] = useState([]);
+    const [members, setMembers] = useState([]);
+    const [invitations, setInvitations] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [feedback, setFeedback] = useState({ type: '', text: '' });
+
+    // Form edit proyek
+    const [projectForm, setProjectForm] = useState({
+        nama_proyek: '',
+        lokasi: '',
+        tanggal_mulai: '',
+        target_selesai: '',
+        status: 'Berjalan',
+        gambar: '',
+    });
+    const [savingProject, setSavingProject] = useState(false);
+
+    // Form bangunan baru
+    const [newBuildingName, setNewBuildingName] = useState('');
+    const [newBuildingProgress, setNewBuildingProgress] = useState('0');
+    const [addingBuilding, setAddingBuilding] = useState(false);
+
+    // Form undangan email
+    const [inviteEmail, setInviteEmail] = useState('');
+    const [inviteRole, setInviteRole] = useState('QS (Quantity Surveyor)');
+    const [sendingInvite, setSendingInvite] = useState(false);
+
+    // Filter monitoring
+    const [selectedBuildingId, setSelectedBuildingId] = useState('ALL');
+    const [mosSearch, setMosSearch] = useState('');
+
+    useEffect(() => {
+        if (project) {
+            setProjectForm({
+                nama_proyek: project.nama_proyek || '',
+                lokasi: project.lokasi || '',
+                tanggal_mulai: project.tanggal_mulai
+                    ? String(project.tanggal_mulai).slice(0, 10)
+                    : '',
+                target_selesai: project.target_selesai
+                    ? String(project.target_selesai).slice(0, 10)
+                    : '',
+                status: project.status || 'Berjalan',
+                gambar: project.gambar || '',
+            });
+        }
+    }, [project]);
+
+    const loadPmData = useCallback(async () => {
+        if (!projectId) return;
+        setLoading(true);
+        try {
+            const [progRes, mosRes, memRes, invRes] = await Promise.all([
+                apiClient.get(`/api/proyek/${projectId}/progress-harian`).catch(() => ({ data: [] })),
+                apiClient.get(`/api/fitur/mos?proyek_id=${projectId}`).catch(() => ({ data: [] })),
+                apiClient.get(`/api/proyek/${projectId}/anggota`).catch(() => ({ data: [] })),
+                apiClient
+                    .get(`/api/proyek/invitations/mine?proyek_id=${projectId}`)
+                    .catch(() => ({ data: { data: [] } })),
+            ]);
+
+            setProgressList(Array.isArray(progRes.data) ? progRes.data : progRes.data?.data || []);
+            setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
+            setMembers(Array.isArray(memRes.data) ? memRes.data : memRes.data?.data || []);
+            setInvitations(invRes.data?.data || []);
+        } finally {
+            setLoading(false);
+        }
+    }, [projectId]);
+
+    useEffect(() => {
+        loadPmData();
+    }, [loadPmData]);
+
+    // Agregasi MOS per material
+    const mosSummary = useMemo(() => {
+        const map = new Map();
+        mosList.forEach((row) => {
+            const key = `${row.kode_material || ''}-${row.nama_material}`;
+            const masuk = Number(row.jumlah_masuk ?? row.jumlah ?? 0);
+            const terpakai = Number(row.jumlah_terpakai ?? 0);
+            const existing = map.get(key) || {
+                key,
+                kode_material: row.kode_material || '-',
+                nama_material: row.nama_material,
+                satuan: row.satuan || 'Unit',
+                total_masuk: 0,
+                total_terpakai: 0,
+                sisa: 0,
+            };
+            existing.total_masuk += masuk;
+            existing.total_terpakai += terpakai;
+            existing.sisa = Math.max(existing.total_masuk - existing.total_terpakai, 0);
+            map.set(key, existing);
+        });
+        return Array.from(map.values());
+    }, [mosList]);
+
+    // Grafik tren progres harian
+    const progressTrendSeries = useMemo(() => {
+        const byDate = new Map();
+        const sorted = [...progressList].sort((a, b) =>
+            String(a.tanggal_laporan || '').localeCompare(String(b.tanggal_laporan || ''))
+        );
+        sorted.forEach((item) => {
+            const tgl = String(item.tanggal_laporan || '').slice(0, 10);
+            if (!tgl) return;
+            const entry = byDate.get(tgl) || { tanggal: tgl, total: 0, count: 0 };
+            entry.total += Number(item.bobot_realisasi || 0);
+            entry.count += 1;
+            byDate.set(tgl, entry);
+        });
+        return Array.from(byDate.values()).map((d) => ({
+            tanggal: d.tanggal,
+            rata_progres: Number((d.total / d.count).toFixed(2)),
+        }));
+    }, [progressList]);
+
+    const filteredProgress = useMemo(() => {
+        if (selectedBuildingId === 'ALL') return progressList;
+        return progressList.filter(
+            (p) => String(p.bangunan_id) === String(selectedBuildingId)
+        );
+    }, [progressList, selectedBuildingId]);
+
+    const filteredMosSummary = useMemo(() => {
+        const q = mosSearch.trim().toLowerCase();
+        if (!q) return mosSummary;
+        return mosSummary.filter(
+            (m) =>
+                m.nama_material.toLowerCase().includes(q) ||
+                m.kode_material.toLowerCase().includes(q)
+        );
+    }, [mosSummary, mosSearch]);
+
+    const handleUpdateProject = async (e) => {
+        e.preventDefault();
+        setSavingProject(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            await apiClient.put(`/api/proyek/${projectId}`, projectForm);
+            setFeedback({ type: 'success', text: 'Informasi proyek berhasil diperbarui.' });
+            await refreshWorkspace();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal memperbarui proyek.',
+            });
+        } finally {
+            setSavingProject(false);
+        }
+    };
+
+    const handleImageUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            setProjectForm((prev) => ({ ...prev, gambar: String(reader.result || '') }));
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const handleAddBuilding = async (e) => {
+        e.preventDefault();
+        if (!newBuildingName.trim()) return;
+        setAddingBuilding(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await apiClient.post(`/api/proyek/${projectId}/bangunan`, {
+                nama_bangunan: newBuildingName.trim(),
+                persentase_progres: Number(newBuildingProgress) || 0,
+            });
+            setNewBuildingName('');
+            setNewBuildingProgress('0');
+            setFeedback({
+                type: 'success',
+                text: res.data?.message || 'Bangunan berhasil ditambahkan.',
+            });
+            await refreshWorkspace();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal menambah bangunan.',
+            });
+        } finally {
+            setAddingBuilding(false);
+        }
+    };
+
+    const handleDeleteBuilding = async (bangunanId, namaBangunan) => {
+        if (!confirm(`Hapus bangunan "${namaBangunan}" dari proyek ini?`)) return;
+        setFeedback({ type: '', text: '' });
+        try {
+            await apiClient.delete(`/api/proyek/${projectId}/bangunan/${bangunanId}`);
+            setFeedback({ type: 'success', text: `Bangunan "${namaBangunan}" berhasil dihapus.` });
+            await refreshWorkspace();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal menghapus bangunan.',
+            });
+        }
+    };
+
+    const handleSendInvitation = async (e) => {
+        e.preventDefault();
+        if (!inviteEmail.trim()) return;
+        setSendingInvite(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await apiClient.post(`/api/proyek/${projectId}/invite`, {
+                invited_email: inviteEmail.trim(),
+                requested_role_code: inviteRole,
+            });
+            setInviteEmail('');
+            setFeedback({
+                type: 'success',
+                text:
+                    res.data?.message ||
+                    'Permintaan undangan berhasil dikirim ke antrean persetujuan SuperAdmin.',
+            });
+            await loadPmData();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal mengajukan undangan anggota.',
+            });
+        } finally {
+            setSendingInvite(false);
+        }
+    };
+
+    const handleRemoveMember = async (memberId, nama) => {
+        if (!confirm(`Nonaktifkan keanggotaan ${nama} pada proyek ini?`)) return;
+        try {
+            await apiClient.delete(`/api/proyek/${projectId}/anggota/${memberId}`);
+            setFeedback({ type: 'success', text: `Keanggotaan ${nama} dinonaktifkan.` });
+            await loadPmData();
+            await refreshWorkspace();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal menonaktifkan anggota.',
+            });
+        }
+    };
+
+    const handleExportMos = async (format) => {
+        try {
+            const res = await apiClient.get(
+                `/api/fitur/mos/export/${format}?proyek_id=${projectId}`,
+                { responseType: 'blob' }
+            );
+            const url = window.URL.createObjectURL(new Blob([res.data]));
+            const link = document.createElement('a');
+            link.href = url;
+            link.setAttribute(
+                'download',
+                `Laporan_MOS_${project?.nama_proyek || projectId}.${format === 'excel' ? 'xlsx' : 'pdf'}`
+            );
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || `Gagal mengunduh laporan MOS (${format}).`,
+            });
+        }
+    };
+
+    const handleExportProgressPdf = () => {
+        const doc = new jsPDF();
+        doc.setFontSize(14);
+        doc.text(`Laporan Rekap Progress — ${project?.nama_proyek || 'Proyek'}`, 14, 18);
+        doc.setFontSize(10);
+        doc.text(
+            `Lokasi: ${project?.lokasi || '-'} | Progres Keseluruhan: ${Number(
+                project?.persentase_progres || 0
+            )}%`,
+            14,
+            25
+        );
+
+        autoTable(doc, {
+            startY: 32,
+            head: [['Tanggal', 'Bangunan', 'Uraian Pekerjaan', 'Bobot (%)', 'Cuaca', 'Kendala']],
+            body: progressList.map((p) => [
+                String(p.tanggal_laporan || '').slice(0, 10),
+                p.nama_bangunan || '-',
+                p.uraian_pekerjaan || '-',
+                `${Number(p.bobot_realisasi || 0)}%`,
+                p.cuaca || '-',
+                p.catatan || '-',
+            ]),
+            styles: { fontSize: 8 },
+        });
+
+        doc.save(`Laporan_Progress_${project?.nama_proyek || projectId}.pdf`);
+    };
+
+    const overallProgress = Number(project?.persentase_progres || 0);
+    const totalMosSisa = mosSummary.reduce((acc, item) => acc + item.sisa, 0);
+
+    return (
+        <div className="space-y-6">
+            {feedback.text && (
+                <div
+                    className={`px-4 py-3 rounded-xl text-xs border ${feedback.type === 'error'
+                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        }`}
+                >
+                    {feedback.text}
+                </div>
+            )}
+
+            {/* SECTION 1: PROJECT OVERVIEW & PROJECT ANALYTICS */}
+            {section === 'overview' && (
+                <div className="space-y-6">
+                    {/* KPI Cards */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Progres Keseluruhan</span>
+                                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
+                                {overallProgress}%
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Rata-rata {buildings.length} bangunan/zona
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Bangunan / Zona</span>
+                                <Building2 className="w-4 h-4 text-blue-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+                                {buildings.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                {progressList.length} laporan harian masuk
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Tim Proyek Aktif</span>
+                                <Users className="w-4 h-4 text-purple-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+                                {members.length}
+                            </div>
+                            <div className="text-[11px] text-amber-300 mt-1">
+                                {
+                                    invitations.filter((i) => i.status === 'pending_approval')
+                                        .length
+                                }{' '}
+                                undangan menunggu
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Item Material (MOS)</span>
+                                <Package className="w-4 h-4 text-cyan-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-cyan-300 mt-1 tabular-nums">
+                                {mosSummary.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Total sisa unit: {Number(totalMosSisa.toFixed(2))}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Project Analytics Charts */}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                        <div className="xl:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
+                            <h2 className="text-sm font-semibold text-white mb-1">
+                                Realisasi Progres per Bangunan (%)
+                            </h2>
+                            <p className="text-xs text-slate-400 mb-4">
+                                Perbandingan capaian fisik terbaru pada setiap gedung/zona proyek.
+                            </p>
+                            {buildings.length === 0 ? (
+                                <div className="h-60 flex items-center justify-center text-xs text-slate-500">
+                                    Belum ada bangunan terdaftar pada proyek ini.
+                                </div>
+                            ) : (
+                                <div className="h-60 w-full">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart
+                                            data={buildings.map((b) => ({
+                                                nama: b.nama_bangunan,
+                                                progres: Number(b.persentase_progres || 0),
+                                            }))}
+                                        >
+                                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                            <XAxis dataKey="nama" stroke="#94a3b8" fontSize={11} />
+                                            <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={11} />
+                                            <Tooltip
+                                                contentStyle={{
+                                                    backgroundColor: '#0b1220',
+                                                    borderColor: '#334155',
+                                                    borderRadius: '12px',
+                                                    fontSize: '12px',
+                                                }}
+                                            />
+                                            <Bar
+                                                dataKey="progres"
+                                                name="Progres (%)"
+                                                fill="#10b981"
+                                                radius={[6, 6, 0, 0]}
+                                            />
+                                        </BarChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="xl:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
+                            <h2 className="text-sm font-semibold text-white mb-1">
+                                Tren Progres Harian Lapangan
+                            </h2>
+                            <p className="text-xs text-slate-400 mb-4">
+                                Perkembangan rata-rata bobot realisasi dari laporan QS harian.
+                            </p>
+                            {progressTrendSeries.length === 0 ? (
+                                <div className="h-60 flex items-center justify-center text-xs text-slate-500">
+                                    Belum ada riwayat laporan progress harian.
+                                </div>
+                            ) : (
+                                <div className="h-60 w-full">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <AreaChart data={progressTrendSeries}>
+                                            <defs>
+                                                <linearGradient id="pmProg" x1="0" y1="0" x2="0" y2="1">
+                                                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.35} />
+                                                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                                                </linearGradient>
+                                            </defs>
+                                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                            <XAxis dataKey="tanggal" stroke="#94a3b8" fontSize={11} />
+                                            <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={11} />
+                                            <Tooltip
+                                                contentStyle={{
+                                                    backgroundColor: '#0b1220',
+                                                    borderColor: '#334155',
+                                                    borderRadius: '12px',
+                                                    fontSize: '12px',
+                                                }}
+                                            />
+                                            <Legend wrapperStyle={{ fontSize: '12px' }} />
+                                            <Area
+                                                type="monotone"
+                                                dataKey="rata_progres"
+                                                name="Rata-rata Bobot (%)"
+                                                stroke="#3b82f6"
+                                                fillOpacity={1}
+                                                fill="url(#pmProg)"
+                                            />
+                                        </AreaChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* SECTION 2: PROJECT MANAGEMENT & BUILDING MANAGEMENT */}
+            {section === 'project-info' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <div className="lg:col-span-7 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
+                        <h2 className="text-sm font-bold text-white">
+                            Identitas & Jadwal Proyek
+                        </h2>
+                        <form onSubmit={handleUpdateProject} className="space-y-3">
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">
+                                    Nama Proyek *
+                                </label>
+                                <input
+                                    type="text"
+                                    required
+                                    disabled={!hasPermission('project.manage')}
+                                    value={projectForm.nama_proyek}
+                                    onChange={(e) =>
+                                        setProjectForm((p) => ({
+                                            ...p,
+                                            nama_proyek: e.target.value,
+                                        }))
+                                    }
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white disabled:opacity-60"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">
+                                    Lokasi Site *
+                                </label>
+                                <input
+                                    type="text"
+                                    required
+                                    disabled={!hasPermission('project.manage')}
+                                    value={projectForm.lokasi}
+                                    onChange={(e) =>
+                                        setProjectForm((p) => ({ ...p, lokasi: e.target.value }))
+                                    }
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white disabled:opacity-60"
+                                />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div>
+                                    <label className="block text-xs text-slate-400 mb-1">
+                                        Tanggal Mulai
+                                    </label>
+                                    <input
+                                        type="date"
+                                        disabled={!hasPermission('project.manage')}
+                                        value={projectForm.tanggal_mulai}
+                                        onChange={(e) =>
+                                            setProjectForm((p) => ({
+                                                ...p,
+                                                tanggal_mulai: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-60"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs text-slate-400 mb-1">
+                                        Target Selesai
+                                    </label>
+                                    <input
+                                        type="date"
+                                        disabled={!hasPermission('project.manage')}
+                                        value={projectForm.target_selesai}
+                                        onChange={(e) =>
+                                            setProjectForm((p) => ({
+                                                ...p,
+                                                target_selesai: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-60"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs text-slate-400 mb-1">
+                                        Status Proyek
+                                    </label>
+                                    <select
+                                        disabled={!hasPermission('project.manage')}
+                                        value={projectForm.status}
+                                        onChange={(e) =>
+                                            setProjectForm((p) => ({
+                                                ...p,
+                                                status: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-60"
+                                    >
+                                        <option value="Berjalan">Berjalan</option>
+                                        <option value="Selesai">Selesai</option>
+                                        <option value="Tertunda">Tertunda</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {hasPermission('project.manage') && (
+                                <>
+                                    <div>
+                                        <label className="block text-xs text-slate-400 mb-1">
+                                            Foto / Banner Proyek
+                                        </label>
+                                        <input
+                                            type="file"
+                                            accept="image/*"
+                                            onChange={handleImageUpload}
+                                            className="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 cursor-pointer"
+                                        />
+                                    </div>
+                                    <div className="pt-2">
+                                        <button
+                                            type="submit"
+                                            disabled={savingProject}
+                                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                                        >
+                                            <Save className="w-4 h-4" />
+                                            <span>
+                                                {savingProject
+                                                    ? 'Menyimpan...'
+                                                    : 'Simpan Perubahan Proyek'}
+                                            </span>
+                                        </button>
+                                    </div>
+                                </>
+                            )}
+                        </form>
+                    </div>
+
+                    {/* Manajemen Bangunan / Zona */}
+                    <div className="lg:col-span-5 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
+                        <h2 className="text-sm font-bold text-white">
+                            Daftar Bangunan / Zona Site ({buildings.length})
+                        </h2>
+
+                        <PermissionGuard permission="building.manage" silent>
+                            <form onSubmit={handleAddBuilding} className="space-y-2.5">
+                                <div className="grid grid-cols-3 gap-2">
+                                    <input
+                                        type="text"
+                                        required
+                                        value={newBuildingName}
+                                        onChange={(e) => setNewBuildingName(e.target.value)}
+                                        placeholder="Nama Gedung / Blok"
+                                        className="col-span-2 bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                    />
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.1"
+                                        value={newBuildingProgress}
+                                        onChange={(e) => setNewBuildingProgress(e.target.value)}
+                                        placeholder="Bobot %"
+                                        className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                    />
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={addingBuilding}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    <Plus className="w-4 h-4" />
+                                    <span>Tambah Bangunan</span>
+                                </button>
+                            </form>
+                        </PermissionGuard>
+
+                        <div className="space-y-2 max-h-80 overflow-y-auto">
+                            {buildings.map((b) => (
+                                <div
+                                    key={b.id}
+                                    className="flex items-center justify-between gap-2 bg-[#131c2e] border border-slate-800 rounded-xl p-3"
+                                >
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-semibold text-white truncate">
+                                            {b.nama_bangunan}
+                                        </div>
+                                        <div className="text-[11px] text-emerald-400">
+                                            Progres: {Number(b.persentase_progres || 0)}%
+                                        </div>
+                                    </div>
+                                    <PermissionGuard permission="building.manage" silent>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                handleDeleteBuilding(b.id, b.nama_bangunan)
+                                            }
+                                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                                            title="Hapus bangunan"
+                                        >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                    </PermissionGuard>
+                                </div>
+                            ))}
+                            {buildings.length === 0 && (
+                                <p className="text-xs text-slate-500 text-center py-4">
+                                    Belum ada zona/bangunan pada proyek ini.
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* SECTION 3: MEMBER MANAGEMENT & EMAIL INVITATION */}
+            {section === 'members' && (
+                <div className="space-y-6">
+                    <PermissionGuard permission="member.invite">
+                        <form
+                            onSubmit={handleSendInvitation}
+                            className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                        >
+                            <div className="md:col-span-5">
+                                <label className="block text-xs text-slate-400 mb-1">
+                                    Email Calon Anggota *
+                                </label>
+                                <input
+                                    type="email"
+                                    required
+                                    value={inviteEmail}
+                                    onChange={(e) => setInviteEmail(e.target.value)}
+                                    placeholder="nama.anggota@domain.com"
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                />
+                            </div>
+                            <div className="md:col-span-4">
+                                <label className="block text-xs text-slate-400 mb-1">
+                                    Role di Proyek
+                                </label>
+                                <select
+                                    value={inviteRole}
+                                    onChange={(e) => setInviteRole(e.target.value)}
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                >
+                                    {INVITE_ROLES.map((r) => (
+                                        <option key={r} value={r}>
+                                            {r}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div className="md:col-span-3">
+                                <button
+                                    type="submit"
+                                    disabled={sendingInvite}
+                                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    <Mail className="w-4 h-4" />
+                                    <span>
+                                        {sendingInvite ? 'Mengajukan...' : 'Ajukan Undangan'}
+                                    </span>
+                                </button>
+                            </div>
+                        </form>
+                    </PermissionGuard>
+
+                    {/* Daftar Anggota Aktif */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                            <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                                Anggota Aktif Proyek ({members.length})
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={loadPmData}
+                                className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                                <span>Refresh</span>
+                            </button>
+                        </div>
+                        <table className="w-full text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                <tr>
+                                    <th className="px-4 py-3">Nama</th>
+                                    <th className="px-4 py-3">Email</th>
+                                    <th className="px-4 py-3">Role Proyek</th>
+                                    <th className="px-4 py-3">Bergabung</th>
+                                    <th className="px-4 py-3">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/80">
+                                {members.map((m) => (
+                                    <tr key={m.id}>
+                                        <td className="px-4 py-3 font-medium text-white">{m.nama}</td>
+                                        <td className="px-4 py-3">{m.email}</td>
+                                        <td className="px-4 py-3">
+                                            <span className="px-2.5 py-0.5 rounded-full text-[11px] bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                                                {m.role_proyek}
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            {m.created_at
+                                                ? new Date(m.created_at).toLocaleDateString('id-ID')
+                                                : '-'}
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            <PermissionGuard permission="member.invite" silent>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveMember(m.id, m.nama)}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] cursor-pointer"
+                                                >
+                                                    <UserMinus className="w-3.5 h-3.5" />
+                                                    <span>Nonaktifkan</span>
+                                                </button>
+                                            </PermissionGuard>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    {/* Status Permintaan Undangan */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                        <div className="px-4 py-3 border-b border-slate-800">
+                            <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                                Status Pengajuan Undangan Email ({invitations.length})
+                            </h3>
+                        </div>
+                        <table className="w-full text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                <tr>
+                                    <th className="px-4 py-3">Email</th>
+                                    <th className="px-4 py-3">Role Diminta</th>
+                                    <th className="px-4 py-3">Role Disetujui</th>
+                                    <th className="px-4 py-3">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/80">
+                                {invitations.map((inv) => (
+                                    <tr key={inv.id}>
+                                        <td className="px-4 py-3 text-white">{inv.invited_email}</td>
+                                        <td className="px-4 py-3">{inv.requested_role_code}</td>
+                                        <td className="px-4 py-3 text-emerald-300">
+                                            {inv.approved_role_code || '-'}
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] bg-slate-800 text-slate-200">
+                                                {inv.status === 'approved' || inv.status === 'accepted' ? (
+                                                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                                ) : inv.status === 'rejected' ? (
+                                                    <AlertCircle className="w-3 h-3 text-rose-400" />
+                                                ) : (
+                                                    <Clock className="w-3 h-3 text-amber-400" />
+                                                )}
+                                                <span>{inv.status}</span>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))}
+                                {invitations.length === 0 && (
+                                    <tr>
+                                        <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
+                                            Belum ada pengajuan undangan pada proyek ini.
+                                        </td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* SECTION 4: PROGRESS MONITORING */}
+            {section === 'progress' && (
+                <div className="space-y-4">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs text-slate-300">
+                            Menampilkan <strong>{filteredProgress.length}</strong> laporan progress lapangan.
+                        </div>
+                        <select
+                            value={selectedBuildingId}
+                            onChange={(e) => setSelectedBuildingId(e.target.value)}
+                            className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                        >
+                            <option value="ALL">Semua Bangunan / Zona</option>
+                            {buildings.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                    {b.nama_bangunan}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                        <table className="w-full text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                <tr>
+                                    <th className="px-4 py-3">Tanggal</th>
+                                    <th className="px-4 py-3">Bangunan</th>
+                                    <th className="px-4 py-3">Uraian Pekerjaan</th>
+                                    <th className="px-4 py-3">Bobot</th>
+                                    <th className="px-4 py-3">Cuaca</th>
+                                    <th className="px-4 py-3">Pelapor</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/80">
+                                {filteredProgress.map((p) => (
+                                    <tr key={p.id}>
+                                        <td className="px-4 py-3 whitespace-nowrap">
+                                            {String(p.tanggal_laporan || '').slice(0, 10)}
+                                        </td>
+                                        <td className="px-4 py-3 font-medium text-white">
+                                            {p.nama_bangunan || '-'}
+                                        </td>
+                                        <td className="px-4 py-3">{p.uraian_pekerjaan}</td>
+                                        <td className="px-4 py-3 font-bold text-emerald-400">
+                                            {Number(p.bobot_realisasi || 0)}%
+                                        </td>
+                                        <td className="px-4 py-3">{p.cuaca || '-'}</td>
+                                        <td className="px-4 py-3">{p.dibuat_oleh || '-'}</td>
+                                    </tr>
+                                ))}
+                                {filteredProgress.length === 0 && (
+                                    <tr>
+                                        <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                            Belum ada laporan progress pada filter ini.
+                                        </td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* SECTION 5: MOS MONITORING */}
+            {section === 'mos' && (
+                <div className="space-y-4">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs text-slate-300">
+                            Rekapitulasi Material On Site (MOS) — Total <strong>{mosSummary.length}</strong> jenis material.
+                        </div>
+                        <input
+                            type="text"
+                            value={mosSearch}
+                            onChange={(e) => setMosSearch(e.target.value)}
+                            placeholder="Cari kode / nama material..."
+                            className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white min-w-[220px]"
+                        />
+                    </div>
+
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                        <table className="w-full text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                <tr>
+                                    <th className="px-4 py-3">Kode</th>
+                                    <th className="px-4 py-3">Nama Material</th>
+                                    <th className="px-4 py-3">Total Masuk</th>
+                                    <th className="px-4 py-3">Total Terpakai</th>
+                                    <th className="px-4 py-3">Sisa Stok</th>
+                                    <th className="px-4 py-3">Satuan</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/80">
+                                {filteredMosSummary.map((m) => (
+                                    <tr key={m.key}>
+                                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
+                                            {m.kode_material}
+                                        </td>
+                                        <td className="px-4 py-3 font-medium text-white">
+                                            {m.nama_material}
+                                        </td>
+                                        <td className="px-4 py-3 text-blue-400 tabular-nums">
+                                            {m.total_masuk}
+                                        </td>
+                                        <td className="px-4 py-3 text-amber-300 tabular-nums">
+                                            {m.total_terpakai}
+                                        </td>
+                                        <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                            {m.sisa}
+                                        </td>
+                                        <td className="px-4 py-3">{m.satuan}</td>
+                                    </tr>
+                                ))}
+                                {filteredMosSummary.length === 0 && (
+                                    <tr>
+                                        <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                            Belum ada data material MOS pada proyek ini.
+                                        </td>
+                                    </tr>
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* SECTION 6: REPORT MANAGEMENT */}
+            {section === 'reports' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
+                        <div className="flex items-center gap-2.5 text-white font-bold text-sm">
+                            <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                            <span>Laporan Material On Site (MOS)</span>
+                        </div>
+                        <p className="text-xs text-slate-400">
+                            Unduh rekonsiliasi stok material masuk, pemakaian, dan sisa stok lapangan dalam format Excel atau PDF resmi.
+                        </p>
+                        <div className="flex flex-wrap gap-2.5 pt-2">
+                            <button
+                                type="button"
+                                onClick={() => handleExportMos('excel')}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>Export Excel (.xlsx)</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleExportMos('pdf')}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>Export PDF</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
+                        <div className="flex items-center gap-2.5 text-white font-bold text-sm">
+                            <TrendingUp className="w-5 h-5 text-blue-400" />
+                            <span>Laporan Progress Fisik Proyek</span>
+                        </div>
+                        <p className="text-xs text-slate-400">
+                            Cetak ringkasan seluruh capaian bobot pekerjaan harian per bangunan dan catatan cuaca/kendala lapangan.
+                        </p>
+                        <div className="pt-2">
+                            <button
+                                type="button"
+                                onClick={handleExportProgressPdf}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>Unduh Rekap Progress (PDF)</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

@@ -12,6 +12,8 @@ const progressRoutes = require('./routes/progressRoutes');
 const mosExportRoutes = require('./routes/mosExportRoutes');
 const superAdminRoutes = require('./routes/superAdminRoutes');
 const superAdminRoleRoutes = require('./routes/superAdminRoleRoutes');
+const logistikRoutes = require('./routes/logistikRoutes');
+
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -55,6 +57,7 @@ app.use('/api/fitur', authenticateToken, progressRoutes);
 app.use('/api/fitur', authenticateToken, fiturRoutes);
 app.use('/api', authenticateToken, mosRoutes);
 app.use('/api', authenticateToken, progressRoutes);
+app.use('/api/fitur', authenticateToken, logistikRoutes);
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', service: 'SIMPRO API' });

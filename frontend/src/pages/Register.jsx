@@ -82,7 +82,7 @@ export default function Register() {
                 setInviteInfo(null);
                 setInviteNotice(
                     err?.response?.data?.message ||
-                        'Undangan tidak valid, belum disetujui SuperAdmin, atau sudah kedaluwarsa. Pastikan Anda membuka tautan undangan terbaru dari email.'
+                    'Undangan tidak valid, belum disetujui SuperAdmin, atau sudah kedaluwarsa. Pastikan Anda membuka tautan undangan terbaru dari email.'
                 );
             } finally {
                 if (active) {
@@ -138,8 +138,16 @@ export default function Register() {
                 confirmPassword: '',
             }));
 
+            if (redirectTimerRef.current) {
+                clearTimeout(redirectTimerRef.current);
+            }
+
+            const loginTarget = inviteToken
+                ? `/login?invite_token=${encodeURIComponent(inviteToken)}`
+                : '/login';
+
             redirectTimerRef.current = setTimeout(() => {
-                navigate('/login', { replace: true });
+                navigate(loginTarget, { replace: true });
             }, 1500);
         } catch (err) {
             if (err.response?.status === 404) {
@@ -156,7 +164,9 @@ export default function Register() {
 
     const isEmailLocked = Boolean(inviteInfo?.valid && inviteInfo?.invited_email);
     const canSubmit = !loading && !successMsg && !verifyingInvite && Boolean(inviteInfo?.valid);
-    const loginLinkTo = '/login';
+    const loginLinkTo = inviteToken
+        ? `/login?invite_token=${encodeURIComponent(inviteToken)}`
+        : '/login';
 
     return (
         <div className="min-h-screen bg-[#070b14] text-slate-100 grid lg:grid-cols-2">

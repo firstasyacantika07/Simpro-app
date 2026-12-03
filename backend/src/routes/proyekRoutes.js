@@ -36,4 +36,18 @@ router.post('/', authenticateToken, proyekController.createProject);
 router.put('/:id', authenticateToken, proyekController.updateProject);
 router.delete('/:id', authenticateToken, proyekController.deleteProject);
 
+router.get(
+  '/:id/workspace',
+  authenticateToken,
+  requireProjectAccess(),
+  proyekController.getProjectWorkspaceContext
+);
+
+router.delete(
+  '/:id/anggota/:memberId',
+  authenticateToken,
+  requireProjectAccess(['Project Manager', 'PM']),
+  proyekController.removeProjectMember
+);
+
 module.exports = router;

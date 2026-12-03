@@ -43,4 +43,6 @@ router.delete(
     deleteProgress
 );
 
+router.get('/progress/:id/revisions', authenticateToken, progressController.getProgressRevisions);
+
 module.exports = router;

@@ -7,7 +7,9 @@ async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
         const [latestBuildingRows] = await db.query(
             `SELECT bobot_realisasi
              FROM progress_harian
-             WHERE proyek_id = ? AND bangunan_id = ?
+             WHERE proyek_id = ?
+               AND bangunan_id = ?
+               AND COALESCE(status, 'submitted') = 'submitted'
              ORDER BY tanggal_laporan DESC, id DESC
              LIMIT 1`,
             [proyekId, bangunanId]
@@ -70,9 +72,51 @@ async function resolveNamaBangunan(proyekId, bangunanId, rawNamaBangunan) {
     return trimmed;
 }
 
+async function recordProgressRevision(connOrDb, payload) {
+    try {
+        const [revRows] = await connOrDb.query(
+            `SELECT COALESCE(MAX(revision_no), 0) AS max_rev
+             FROM progress_revisions
+             WHERE progress_id = ?`,
+            [payload.progressId]
+        );
+        const nextRev = Number(revRows?.[0]?.max_rev || 0) + 1;
+
+        await connOrDb.query(
+            `INSERT INTO progress_revisions (
+                progress_id,
+                revision_no,
+                status_snapshot,
+                bobot_realisasi,
+                uraian_pekerjaan,
+                catatan,
+                cuaca,
+                revision_note,
+                revised_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                payload.progressId,
+                nextRev,
+                payload.statusSnapshot || 'submitted',
+                payload.bobotRealisasi || 0,
+                payload.uraianPekerjaan || null,
+                payload.catatan || null,
+                payload.cuaca || null,
+                payload.revisionNote || null,
+                payload.revisedBy || null,
+            ]
+        );
+        return nextRev;
+    } catch (err) {
+        // Jika tabel progress_revisions belum dibuat, jangan gagalkan operasi utama
+        if (err.code === 'ER_NO_SUCH_TABLE') return 0;
+        throw err;
+    }
+}
+
 // GET /progress (opsional ?proyek_id=... atau ?bangunan_id=...)
 const getAllProgress = async (req, res) => {
-    const { proyek_id, bangunan_id } = req.query;
+    const { proyek_id, bangunan_id, status } = req.query;
 
     try {
         const conditions = [];
@@ -85,6 +129,10 @@ const getAllProgress = async (req, res) => {
         if (bangunan_id) {
             conditions.push('ph.bangunan_id = ?');
             params.push(bangunan_id);
+        }
+        if (status && ['draft', 'submitted'].includes(String(status).toLowerCase())) {
+            conditions.push('COALESCE(ph.status, \'submitted\') = ?');
+            params.push(String(status).toLowerCase());
         }
 
         const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -102,6 +150,8 @@ const getAllProgress = async (req, res) => {
                     ph.catatan AS kendala,
                     ph.cuaca,
                     ph.dokumentasi,
+                    COALESCE(ph.status, 'submitted') AS status,
+                    COALESCE(ph.revision_count, 0) AS revision_count,
                     ph.created_by,
                     u.nama AS dibuat_oleh,
                     ph.created_at,
@@ -118,6 +168,30 @@ const getAllProgress = async (req, res) => {
     } catch (error) {
         res.status(500).json({
             message: 'Gagal memuat laporan progress harian',
+            error: error.message,
+        });
+    }
+};
+
+// GET /progress/:id/revisions
+const getProgressRevisions = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const [rows] = await db.query(
+            `SELECT pr.*, u.nama AS direvisi_oleh
+             FROM progress_revisions pr
+             LEFT JOIN users u ON u.id = pr.revised_by
+             WHERE pr.progress_id = ?
+             ORDER BY pr.revision_no DESC, pr.id DESC`,
+            [id]
+        );
+        return res.json({ data: rows });
+    } catch (error) {
+        if (error.code === 'ER_NO_SUCH_TABLE') {
+            return res.json({ data: [] });
+        }
+        return res.status(500).json({
+            message: 'Gagal memuat histori revisi laporan',
             error: error.message,
         });
     }
@@ -164,6 +238,9 @@ const createProgress = async (req, res) => {
             ? req.body.dokumentasi
             : null;
 
+    const status =
+        String(req.body?.status || 'submitted').toLowerCase() === 'draft' ? 'draft' : 'submitted';
+
     if (!proyekId || !uraianPekerjaan) {
         return res.status(400).json({
             message: 'Proyek dan uraian pekerjaan wajib diisi.',
@@ -182,36 +259,88 @@ const createProgress = async (req, res) => {
             req.body?.nama_bangunan
         );
 
-        const [result] = await db.query(
-            `INSERT INTO progress_harian (
-                proyek_id,
-                bangunan_id,
-                nama_bangunan,
-                pelaksana,
-                uraian_pekerjaan,
-                tanggal_laporan,
-                bobot_realisasi,
-                catatan,
-                cuaca,
-                dokumentasi,
-                created_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-                proyekId,
-                bangunanId,
-                namaBangunan,
-                pelaksana,
-                uraianPekerjaan,
-                tanggalLaporan,
-                bobotRealisasi,
-                catatan,
-                cuaca,
-                dokumentasi,
-                req.user?.id || null,
-            ]
-        );
+        let result;
+        try {
+            [result] = await db.query(
+                `INSERT INTO progress_harian (
+                    proyek_id,
+                    bangunan_id,
+                    nama_bangunan,
+                    pelaksana,
+                    uraian_pekerjaan,
+                    tanggal_laporan,
+                    bobot_realisasi,
+                    catatan,
+                    cuaca,
+                    dokumentasi,
+                    status,
+                    revision_count,
+                    created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+                [
+                    proyekId,
+                    bangunanId,
+                    namaBangunan,
+                    pelaksana,
+                    uraianPekerjaan,
+                    tanggalLaporan,
+                    bobotRealisasi,
+                    catatan,
+                    cuaca,
+                    dokumentasi,
+                    status,
+                    req.user?.id || null,
+                ]
+            );
+        } catch (colErr) {
+            if (colErr.code === 'ER_BAD_FIELD_ERROR') {
+                [result] = await db.query(
+                    `INSERT INTO progress_harian (
+                        proyek_id,
+                        bangunan_id,
+                        nama_bangunan,
+                        pelaksana,
+                        uraian_pekerjaan,
+                        tanggal_laporan,
+                        bobot_realisasi,
+                        catatan,
+                        cuaca,
+                        dokumentasi,
+                        created_by
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        proyekId,
+                        bangunanId,
+                        namaBangunan,
+                        pelaksana,
+                        uraianPekerjaan,
+                        tanggalLaporan,
+                        bobotRealisasi,
+                        catatan,
+                        cuaca,
+                        dokumentasi,
+                        req.user?.id || null,
+                    ]
+                );
+            } else {
+                throw colErr;
+            }
+        }
 
-        await syncBuildingAndProjectProgress(proyekId, bangunanId);
+        await recordProgressRevision(db, {
+            progressId: result.insertId,
+            statusSnapshot: status,
+            bobotRealisasi,
+            uraianPekerjaan,
+            catatan,
+            cuaca,
+            revisionNote: status === 'draft' ? 'Disimpan sebagai draft' : 'Submit laporan awal',
+            revisedBy: req.user?.id || null,
+        });
+
+        if (status === 'submitted') {
+            await syncBuildingAndProjectProgress(proyekId, bangunanId);
+        }
 
         res.status(201).json({
             id: result.insertId,
@@ -226,7 +355,11 @@ const createProgress = async (req, res) => {
             kendala: catatan,
             cuaca,
             dokumentasi,
-            message: 'Laporan progress harian berhasil disimpan.',
+            status,
+            message:
+                status === 'draft'
+                    ? 'Laporan progress disimpan sebagai draft.'
+                    : 'Laporan progress harian berhasil disubmit.',
         });
     } catch (error) {
         res.status(500).json({
@@ -308,42 +441,114 @@ const updateProgress = async (req, res) => {
                     : null
                 : existing.dokumentasi;
 
+        const nextStatus =
+            req.body?.status !== undefined
+                ? String(req.body.status).toLowerCase() === 'draft'
+                    ? 'draft'
+                    : 'submitted'
+                : existing.status || 'submitted';
+
+        const revisionNote =
+            typeof req.body?.revision_note === 'string' && req.body.revision_note.trim() !== ''
+                ? req.body.revision_note.trim()
+                : nextStatus === 'submitted' && existing.status === 'draft'
+                  ? 'Submit laporan dari draft'
+                  : 'Revisi laporan progress';
+
         if (!uraianPekerjaan) {
             return res.status(400).json({ message: 'Uraian pekerjaan wajib diisi.' });
         }
 
-        await db.query(
-            `UPDATE progress_harian
-             SET proyek_id = ?,
-                 bangunan_id = ?,
-                 nama_bangunan = ?,
-                 pelaksana = ?,
-                 uraian_pekerjaan = ?,
-                 tanggal_laporan = ?,
-                 bobot_realisasi = ?,
-                 catatan = ?,
-                 cuaca = ?,
-                 dokumentasi = ?
-             WHERE id = ?`,
-            [
-                proyekId,
-                bangunanId,
-                namaBangunan,
-                pelaksana,
-                uraianPekerjaan,
-                tanggalLaporan,
-                bobotRealisasi,
-                catatan,
-                cuaca,
-                dokumentasi,
-                id,
-            ]
-        );
+        const nextRevCount = Number(existing.revision_count || 0) + 1;
+
+        try {
+            await db.query(
+                `UPDATE progress_harian
+                 SET proyek_id = ?,
+                     bangunan_id = ?,
+                     nama_bangunan = ?,
+                     pelaksana = ?,
+                     uraian_pekerjaan = ?,
+                     tanggal_laporan = ?,
+                     bobot_realisasi = ?,
+                     catatan = ?,
+                     cuaca = ?,
+                     dokumentasi = ?,
+                     status = ?,
+                     revision_count = ?
+                 WHERE id = ?`,
+                [
+                    proyekId,
+                    bangunanId,
+                    namaBangunan,
+                    pelaksana,
+                    uraianPekerjaan,
+                    tanggalLaporan,
+                    bobotRealisasi,
+                    catatan,
+                    cuaca,
+                    dokumentasi,
+                    nextStatus,
+                    nextRevCount,
+                    id,
+                ]
+            );
+        } catch (colErr) {
+            if (colErr.code === 'ER_BAD_FIELD_ERROR') {
+                await db.query(
+                    `UPDATE progress_harian
+                     SET proyek_id = ?,
+                         bangunan_id = ?,
+                         nama_bangunan = ?,
+                         pelaksana = ?,
+                         uraian_pekerjaan = ?,
+                         tanggal_laporan = ?,
+                         bobot_realisasi = ?,
+                         catatan = ?,
+                         cuaca = ?,
+                         dokumentasi = ?
+                     WHERE id = ?`,
+                    [
+                        proyekId,
+                        bangunanId,
+                        namaBangunan,
+                        pelaksana,
+                        uraianPekerjaan,
+                        tanggalLaporan,
+                        bobotRealisasi,
+                        catatan,
+                        cuaca,
+                        dokumentasi,
+                        id,
+                    ]
+                );
+            } else {
+                throw colErr;
+            }
+        }
+
+        await recordProgressRevision(db, {
+            progressId: Number(id),
+            statusSnapshot: nextStatus,
+            bobotRealisasi,
+            uraianPekerjaan,
+            catatan,
+            cuaca,
+            revisionNote,
+            revisedBy: req.user?.id || null,
+        });
 
         await syncBuildingAndProjectProgress(existing.proyek_id, existing.bangunan_id);
         await syncBuildingAndProjectProgress(proyekId, bangunanId);
 
-        res.json({ message: 'Laporan progress harian berhasil diperbarui.' });
+        res.json({
+            message:
+                nextStatus === 'draft'
+                    ? 'Draft laporan progress diperbarui.'
+                    : 'Laporan progress harian berhasil diperbarui.',
+            status: nextStatus,
+            revision_count: nextRevCount,
+        });
     } catch (error) {
         res.status(500).json({
             message: 'Gagal memperbarui laporan progress harian',
@@ -381,6 +586,7 @@ const deleteProgress = async (req, res) => {
 
 module.exports = {
     getAllProgress,
+    getProgressRevisions,
     createProgress,
     updateProgress,
     deleteProgress,

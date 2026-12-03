@@ -15,7 +15,7 @@ function isSuperAdminUser(user) {
 }
 
 function resolvePostLoginPath(user) {
-    return isSuperAdminUser(user) ? '/superadmin' : '/dashboard';
+    return isSuperAdminUser(user) ? '/superadmin' : '/portal';
 }
 
 export default function Login() {

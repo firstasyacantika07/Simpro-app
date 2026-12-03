@@ -1,8 +1,12 @@
 import {
+    LayoutDashboard,
     MailCheck,
     Users,
     ShieldCheck,
+    KeyRound,
+    Globe,
     Building2,
+    Package,
     Activity,
     LogOut,
     ChevronDown,
@@ -10,11 +14,15 @@ import {
 } from 'lucide-react';
 
 const NAV_ITEMS = [
+    { id: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard },
     { id: 'invitations', label: 'Permintaan Undangan', icon: MailCheck, badgeKey: 'pendingInvitations' },
-    { id: 'users', label: 'Pengguna & Role', icon: Users },
-    { id: 'roles', label: 'Kelola Role', icon: ShieldCheck },
+    { id: 'users', label: 'User Management', icon: Users },
+    { id: 'roles', label: 'Role Management', icon: ShieldCheck },
+    { id: 'permissions', label: 'Permission Matrix', icon: KeyRound },
+    { id: 'content', label: 'Website Content', icon: Globe },
     { id: 'projects', label: 'Seluruh Proyek', icon: Building2 },
-    { id: 'logs', label: 'Aktivitas Sistem', icon: Activity },
+    { id: 'mos', label: 'MOS Lintas Proyek', icon: Package },
+    { id: 'logs', label: 'System Analytics & Log', icon: Activity },
 ];
 
 export default function SuperAdminSidebar({
@@ -32,9 +40,9 @@ export default function SuperAdminSidebar({
     onCloseMobileNav,
 }) {
     const profileUser = currentUser || user || { nama: 'SuperAdmin', posisi: 'SuperAdmin' };
-    const currentActive = activeTab || activeMenu || 'invitations';
+    const currentActive = activeTab || activeMenu || 'overview';
     const isMobileOpen = Boolean(mobileOpen || mobileNavOpen);
-    const handleCloseMobile = onCloseMobile || onCloseMobileNav || (() => {});
+    const handleCloseMobile = onCloseMobile || onCloseMobileNav || (() => { });
     const handleSelectMenu = (id) => {
         if (typeof onSelectTab === 'function') onSelectTab(id);
         if (typeof onNavigate === 'function') onNavigate(id);
@@ -54,15 +62,14 @@ export default function SuperAdminSidebar({
             )}
 
             <aside
-                className={`fixed lg:sticky lg:top-0 inset-y-0 left-0 z-40 w-64 shrink-0 min-h-screen bg-[#0a101d] border-r border-slate-800/80 flex flex-col justify-between transition-transform duration-200 ${
-                    isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-                }`}
+                className={`fixed lg:sticky lg:top-0 inset-y-0 left-0 z-40 w-64 shrink-0 min-h-screen bg-[#0a101d] border-r border-slate-800/80 flex flex-col justify-between transition-transform duration-200 ${isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+                    }`}
             >
                 <div>
                     <div className="h-20 px-5 flex items-center justify-between border-b border-slate-800/60">
                         <button
                             type="button"
-                            onClick={() => handleSelectMenu('invitations')}
+                            onClick={() => handleSelectMenu('overview')}
                             className="flex items-center gap-3 cursor-pointer text-left"
                         >
                             <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-600/20">
@@ -87,7 +94,7 @@ export default function SuperAdminSidebar({
                         </button>
                     </div>
 
-                    <nav className="p-3.5 space-y-1">
+                    <nav className="p-3.5 space-y-1 max-h-[calc(100vh-12rem)] overflow-y-auto">
                         {NAV_ITEMS.map((item) => {
                             const Icon = item.icon;
                             const isActive = currentActive === item.id;
@@ -101,17 +108,15 @@ export default function SuperAdminSidebar({
                                     key={item.id}
                                     type="button"
                                     onClick={() => handleSelectMenu(item.id)}
-                                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition cursor-pointer ${
-                                        isActive
+                                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-left transition cursor-pointer ${isActive
                                             ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
                                             : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
-                                    }`}
+                                        }`}
                                 >
                                     <div className="flex items-center gap-3 min-w-0">
                                         <Icon
-                                            className={`w-4 h-4 shrink-0 ${
-                                                isActive ? 'text-white' : 'text-slate-400'
-                                            }`}
+                                            className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'
+                                                }`}
                                         />
                                         <span className="text-sm font-medium leading-snug truncate">
                                             {item.label}
@@ -120,11 +125,10 @@ export default function SuperAdminSidebar({
 
                                     {badge !== null && (
                                         <span
-                                            className={`px-2 py-0.5 text-[11px] font-bold rounded-full shrink-0 tabular-nums ${
-                                                isActive
+                                            className={`px-2 py-0.5 text-[11px] font-bold rounded-full shrink-0 tabular-nums ${isActive
                                                     ? 'bg-white/20 text-white'
                                                     : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                            }`}
+                                                }`}
                                         >
                                             {badge}
                                         </span>

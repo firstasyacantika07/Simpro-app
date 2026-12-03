@@ -1,0 +1,629 @@
+import { useEffect, useState, useMemo, useCallback } from 'react';
+import {
+    Building2,
+    Image as ImageIcon,
+    Activity,
+    Package,
+    MapPin,
+    Calendar,
+    TrendingUp,
+    Eye,
+    X,
+    RefreshCw,
+    Search,
+} from 'lucide-react';
+import {
+    ResponsiveContainer,
+    BarChart,
+    Bar,
+    AreaChart,
+    Area,
+    XAxis,
+    YAxis,
+    CartesianGrid,
+    Tooltip,
+    Legend,
+} from 'recharts';
+import apiClient from '../../api/axiosClient';
+import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
+import PermissionGuard from '../../components/workspace/PermissionGuard';
+
+export default function StaffProyekPages({ section = 'overview' }) {
+    const { projectId, project, buildings, hasPermission } = useProjectWorkspace();
+
+    const [progressList, setProgressList] = useState([]);
+    const [mosList, setMosList] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [errorMsg, setErrorMsg] = useState('');
+
+    // Filter dokumentasi & MOS read-only
+    const [docBuildingFilter, setDocBuildingFilter] = useState('ALL');
+    const [previewDoc, setPreviewDoc] = useState(null);
+    const [mosSearch, setMosSearch] = useState('');
+
+    const loadStaffData = useCallback(async () => {
+        if (!projectId) return;
+        setLoading(true);
+        setErrorMsg('');
+        try {
+            const requests = [
+                apiClient
+                    .get(`/api/proyek/${projectId}/progress-harian`)
+                    .catch(() => ({ data: [] })),
+            ];
+
+            if (hasPermission('mos.view')) {
+                requests.push(
+                    apiClient
+                        .get(`/api/fitur/mos?proyek_id=${projectId}`)
+                        .catch(() => ({ data: [] }))
+                );
+            } else {
+                requests.push(Promise.resolve({ data: [] }));
+            }
+
+            const [progRes, mosRes] = await Promise.all(requests);
+            setProgressList(Array.isArray(progRes.data) ? progRes.data : progRes.data?.data || []);
+            setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
+        } catch (err) {
+            setErrorMsg(err?.response?.data?.message || 'Gagal memuat data proyek.');
+        } finally {
+            setLoading(false);
+        }
+    }, [projectId, hasPermission]);
+
+    useEffect(() => {
+        loadStaffData();
+    }, [loadStaffData]);
+
+    const documentationItems = useMemo(() => {
+        return progressList
+            .filter((item) => Boolean(item.dokumentasi))
+            .filter((item) =>
+                docBuildingFilter === 'ALL'
+                    ? true
+                    : String(item.bangunan_id) === String(docBuildingFilter)
+            );
+    }, [progressList, docBuildingFilter]);
+
+    const mosSummary = useMemo(() => {
+        const map = new Map();
+        mosList.forEach((row) => {
+            const key = `${row.kode_material || ''}|${row.nama_material}|${row.satuan || 'Unit'}`;
+            const masuk = Number(row.jumlah_masuk ?? row.jumlah ?? 0);
+            const terpakai = Number(row.jumlah_terpakai ?? 0);
+            const curr = map.get(key) || {
+                key,
+                kode_material: row.kode_material || '-',
+                nama_material: row.nama_material,
+                satuan: row.satuan || 'Unit',
+                total_masuk: 0,
+                total_terpakai: 0,
+                sisa: 0,
+            };
+            curr.total_masuk += masuk;
+            curr.total_terpakai += terpakai;
+            curr.sisa = Math.max(curr.total_masuk - curr.total_terpakai, 0);
+            map.set(key, curr);
+        });
+        return Array.from(map.values());
+    }, [mosList]);
+
+    const filteredMos = useMemo(() => {
+        const q = mosSearch.trim().toLowerCase();
+        if (!q) return mosSummary;
+        return mosSummary.filter(
+            (m) =>
+                String(m.nama_material || '').toLowerCase().includes(q) ||
+                String(m.kode_material || '').toLowerCase().includes(q)
+        );
+    }, [mosSummary, mosSearch]);
+
+    const analytics = useMemo(() => {
+        const byDate = new Map();
+        [...progressList]
+            .sort((a, b) =>
+                String(a.tanggal_laporan || '').localeCompare(String(b.tanggal_laporan || ''))
+            )
+            .forEach((p) => {
+                const tgl = String(p.tanggal_laporan || '').slice(0, 10);
+                if (!tgl) return;
+                const curr = byDate.get(tgl) || { tanggal: tgl, total: 0, count: 0 };
+                curr.total += Number(p.bobot_realisasi || 0);
+                curr.count += 1;
+                byDate.set(tgl, curr);
+            });
+
+        return {
+            buildingChart: buildings.map((b) => ({
+                bangunan: b.nama_bangunan,
+                progres: Number(b.persentase_progres || 0),
+            })),
+            trendChart: Array.from(byDate.values()).map((d) => ({
+                tanggal: d.tanggal,
+                progres: Number((d.total / d.count).toFixed(2)),
+            })),
+        };
+    }, [buildings, progressList]);
+
+    return (
+        <div className="space-y-6">
+            {errorMsg && (
+                <div className="px-4 py-3 rounded-xl text-xs bg-rose-500/10 border border-rose-500/30 text-rose-300">
+                    {errorMsg}
+                </div>
+            )}
+
+            {/* DASHBOARD OVERVIEW & READ-ONLY ANALYTICS */}
+            {section === 'overview' && (
+                <div className="space-y-6">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Progres Keseluruhan</span>
+                                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
+                                {Number(project?.persentase_progres || 0)}%
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Status: {project?.status || 'Berjalan'}
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Bangunan / Zona</span>
+                                <Building2 className="w-4 h-4 text-blue-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+                                {buildings.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Area pemantauan aktif
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Dokumentasi Foto</span>
+                                <ImageIcon className="w-4 h-4 text-purple-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-purple-300 mt-1 tabular-nums">
+                                {documentationItems.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Lampiran laporan lapangan
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                                <span>Aktivitas Tercatat</span>
+                                <Activity className="w-4 h-4 text-cyan-400" />
+                            </div>
+                            <div className="text-2xl font-bold text-cyan-300 mt-1 tabular-nums">
+                                {progressList.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-1">
+                                Pembaruan progress harian
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Read-only Analytics */}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                        <div className="xl:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
+                            <h2 className="text-sm font-bold text-white mb-1">
+                                Capaian Progres per Bangunan (Read-Only)
+                            </h2>
+                            <p className="text-xs text-slate-400 mb-4">
+                                Realisasi fisik terkini pada setiap bangunan/zona proyek.
+                            </p>
+                            {analytics.buildingChart.length === 0 ? (
+                                <div className="h-60 flex items-center justify-center text-xs text-slate-500">
+                                    Belum ada data bangunan.
+                                </div>
+                            ) : (
+                                <div className="h-60 w-full">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <BarChart data={analytics.buildingChart}>
+                                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                            <XAxis dataKey="bangunan" stroke="#94a3b8" fontSize={11} />
+                                            <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={11} />
+                                            <Tooltip
+                                                contentStyle={{
+                                                    backgroundColor: '#0b1220',
+                                                    borderColor: '#334155',
+                                                    borderRadius: '12px',
+                                                    fontSize: '12px',
+                                                }}
+                                            />
+                                            <Bar
+                                                dataKey="progres"
+                                                name="Progres (%)"
+                                                fill="#10b981"
+                                                radius={[6, 6, 0, 0]}
+                                            />
+                                        </BarChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="xl:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
+                            <h2 className="text-sm font-bold text-white mb-1">
+                                Tren Progres Harian (Read-Only)
+                            </h2>
+                            <p className="text-xs text-slate-400 mb-4">
+                                Grafik perkembangan rata-rata bobot harian proyek.
+                            </p>
+                            {analytics.trendChart.length === 0 ? (
+                                <div className="h-60 flex items-center justify-center text-xs text-slate-500">
+                                    Belum ada riwayat tren harian.
+                                </div>
+                            ) : (
+                                <div className="h-60 w-full">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <AreaChart data={analytics.trendChart}>
+                                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                            <XAxis dataKey="tanggal" stroke="#94a3b8" fontSize={11} />
+                                            <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={11} />
+                                            <Tooltip
+                                                contentStyle={{
+                                                    backgroundColor: '#0b1220',
+                                                    borderColor: '#334155',
+                                                    borderRadius: '12px',
+                                                    fontSize: '12px',
+                                                }}
+                                            />
+                                            <Legend wrapperStyle={{ fontSize: '12px' }} />
+                                            <Area
+                                                type="monotone"
+                                                dataKey="progres"
+                                                name="Progres (%)"
+                                                stroke="#3b82f6"
+                                                fill="#3b82f6"
+                                                fillOpacity={0.25}
+                                            />
+                                        </AreaChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* PROJECT INFORMATION & BUILDING INFORMATION */}
+            {section === 'project-info' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
+                        <div className="flex items-center gap-2 text-white font-bold text-sm">
+                            <Building2 className="w-4 h-4 text-blue-400" />
+                            <span>Project Information (Read-Only)</span>
+                        </div>
+                        <div className="space-y-3 text-xs">
+                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
+                                <div className="text-slate-400">Nama Proyek</div>
+                                <div className="text-sm font-bold text-white mt-0.5">
+                                    {project?.nama_proyek || '-'}
+                                </div>
+                            </div>
+                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
+                                <div className="text-slate-400 flex items-center gap-1">
+                                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>Lokasi</span>
+                                </div>
+                                <div className="text-slate-200 mt-0.5">{project?.lokasi || '-'}</div>
+                            </div>
+                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
+                                <div className="text-slate-400 flex items-center gap-1">
+                                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                                    <span>Periode Pelaksanaan</span>
+                                </div>
+                                <div className="text-slate-200 mt-0.5">
+                                    {project?.tanggal_mulai
+                                        ? new Date(project.tanggal_mulai).toLocaleDateString('id-ID')
+                                        : '-'}{' '}
+                                    s/d{' '}
+                                    {project?.target_selesai
+                                        ? new Date(project.target_selesai).toLocaleDateString('id-ID')
+                                        : '-'}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
+                        <h3 className="text-sm font-bold text-white">
+                            Building Information ({buildings.length} Zona / Bangunan)
+                        </h3>
+                        <div className="space-y-2.5 max-h-80 overflow-y-auto">
+                            {buildings.map((b) => {
+                                const prog = Number(b.persentase_progres || 0);
+                                return (
+                                    <div
+                                        key={b.id}
+                                        className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 space-y-2"
+                                    >
+                                        <div className="flex items-center justify-between text-xs">
+                                            <span className="font-semibold text-white">
+                                                {b.nama_bangunan}
+                                            </span>
+                                            <span className="font-bold text-emerald-400 tabular-nums">
+                                                {prog}%
+                                            </span>
+                                        </div>
+                                        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                                            <div
+                                                className="h-full bg-emerald-400 rounded-full"
+                                                style={{
+                                                    width: `${Math.min(Math.max(prog, 0), 100)}%`,
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                            {buildings.length === 0 && (
+                                <p className="text-xs text-slate-500 py-6 text-center">
+                                    Belum ada informasi bangunan pada proyek ini.
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* PROJECT DOCUMENTATION */}
+            {section === 'documentation' && (
+                <div className="space-y-4">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-xs font-bold text-white">
+                            <ImageIcon className="w-4 h-4 text-purple-400" />
+                            <span>
+                                Project Documentation ({documentationItems.length} lampiran)
+                            </span>
+                        </div>
+                        <select
+                            value={docBuildingFilter}
+                            onChange={(e) => setDocBuildingFilter(e.target.value)}
+                            className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-1.5 text-xs text-white"
+                        >
+                            <option value="ALL">Semua Bangunan / Zona</option>
+                            {buildings.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                    {b.nama_bangunan}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    {documentationItems.length === 0 ? (
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-500">
+                            Belum ada dokumentasi foto/lampiran pada proyek ini.
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {documentationItems.map((doc) => {
+                                const isImage = String(doc.dokumentasi).startsWith('data:image');
+                                return (
+                                    <div
+                                        key={doc.id}
+                                        className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
+                                    >
+                                        <div className="bg-[#070c16] h-44 flex items-center justify-center overflow-hidden">
+                                            {isImage ? (
+                                                <img
+                                                    src={doc.dokumentasi}
+                                                    alt={doc.uraian_pekerjaan || 'Dokumentasi'}
+                                                    className="w-full h-full object-cover"
+                                                />
+                                            ) : (
+                                                <div className="text-xs text-slate-400 px-4 text-center">
+                                                    Lampiran Dokumen Lapangan
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="p-4 space-y-2">
+                                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                                                <span>
+                                                    {String(doc.tanggal_laporan || '').slice(0, 10)}
+                                                </span>
+                                                <span className="text-blue-400 font-semibold">
+                                                    {doc.nama_bangunan || 'Umum'}
+                                                </span>
+                                            </div>
+                                            <div className="text-xs font-semibold text-white line-clamp-2">
+                                                {doc.uraian_pekerjaan || 'Dokumentasi Proyek'}
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setPreviewDoc(doc)}
+                                                className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300 cursor-pointer pt-1"
+                                            >
+                                                <Eye className="w-3.5 h-3.5" />
+                                                <span>Lihat Detail</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    {previewDoc && (
+                        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+                            <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-5 max-w-2xl w-full space-y-4">
+                                <div className="flex items-center justify-between">
+                                    <h3 className="text-sm font-bold text-white">
+                                        {previewDoc.uraian_pekerjaan || 'Detail Dokumentasi'}
+                                    </h3>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPreviewDoc(null)}
+                                        className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                                    >
+                                        <X className="w-4 h-4" />
+                                    </button>
+                                </div>
+                                {String(previewDoc.dokumentasi).startsWith('data:image') && (
+                                    <img
+                                        src={previewDoc.dokumentasi}
+                                        alt="Preview dokumentasi"
+                                        className="w-full max-h-96 object-contain rounded-xl bg-[#070c16]"
+                                    />
+                                )}
+                                <div className="text-xs text-slate-400 flex flex-wrap gap-4">
+                                    <span>
+                                        Tanggal:{' '}
+                                        {String(previewDoc.tanggal_laporan || '').slice(0, 10)}
+                                    </span>
+                                    <span>Bangunan: {previewDoc.nama_bangunan || '-'}</span>
+                                    <span>
+                                        Bobot: {Number(previewDoc.bobot_realisasi || 0)}%
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* PROJECT ACTIVITIES */}
+            {section === 'activities' && (
+                <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                        <div className="flex items-center gap-2">
+                            <Activity className="w-4 h-4 text-cyan-400" />
+                            <h2 className="text-sm font-bold text-white">
+                                Project Activities — Linimasa Pembaruan Lapangan ({progressList.length})
+                            </h2>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={loadStaffData}
+                            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
+                        >
+                            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                            <span>Refresh</span>
+                        </button>
+                    </div>
+
+                    <div className="space-y-3">
+                        {progressList.map((act) => (
+                            <div
+                                key={act.id}
+                                className="bg-[#131c2e] border border-slate-800 rounded-xl p-4 flex flex-wrap items-start justify-between gap-3"
+                            >
+                                <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        <span className="font-bold text-white">
+                                            {act.nama_bangunan || 'Proyek Umum'}
+                                        </span>
+                                        <span className="text-slate-500">·</span>
+                                        <span className="text-slate-400">
+                                            {String(act.tanggal_laporan || '').slice(0, 10)}
+                                        </span>
+                                        {act.cuaca && (
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-800 text-slate-300">
+                                                {act.cuaca}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className="text-xs text-slate-200">{act.uraian_pekerjaan}</p>
+                                    {act.catatan && (
+                                        <p className="text-[11px] text-amber-300/90">
+                                            Catatan: {act.catatan}
+                                        </p>
+                                    )}
+                                    <div className="text-[11px] text-slate-500">
+                                        Dilaporkan oleh: {act.dibuat_oleh || act.pelaksana || 'Tim Lapangan'}
+                                    </div>
+                                </div>
+
+                                <span className="px-3 py-1 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-400 tabular-nums">
+                                    {Number(act.bobot_realisasi || 0)}%
+                                </span>
+                            </div>
+                        ))}
+                        {progressList.length === 0 && (
+                            <p className="text-xs text-slate-500 text-center py-6">
+                                Belum ada aktivitas progress tercatat pada proyek ini.
+                            </p>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* DATA MOS READ-ONLY */}
+            {section === 'mos-readonly' && (
+                <PermissionGuard permission="mos.view">
+                    <div className="space-y-4">
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 text-xs font-bold text-white">
+                                <Package className="w-4 h-4 text-emerald-400" />
+                                <span>Data MOS Read-Only ({filteredMos.length} material)</span>
+                            </div>
+                            <div className="relative min-w-[220px]">
+                                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                    type="text"
+                                    value={mosSearch}
+                                    onChange={(e) => setMosSearch(e.target.value)}
+                                    placeholder="Cari material..."
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                    <tr>
+                                        <th className="px-4 py-3">Kode</th>
+                                        <th className="px-4 py-3">Nama Material</th>
+                                        <th className="px-4 py-3">Masuk</th>
+                                        <th className="px-4 py-3">Terpakai</th>
+                                        <th className="px-4 py-3">Sisa Stok</th>
+                                        <th className="px-4 py-3">Satuan</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {filteredMos.map((m) => (
+                                        <tr key={m.key}>
+                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
+                                                {m.kode_material}
+                                            </td>
+                                            <td className="px-4 py-3 font-medium text-white">
+                                                {m.nama_material}
+                                            </td>
+                                            <td className="px-4 py-3 text-sky-300 tabular-nums">
+                                                {Number(m.total_masuk.toFixed(2))}
+                                            </td>
+                                            <td className="px-4 py-3 text-amber-300 tabular-nums">
+                                                {Number(m.total_terpakai.toFixed(2))}
+                                            </td>
+                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                {Number(m.sisa.toFixed(2))}
+                                            </td>
+                                            <td className="px-4 py-3">{m.satuan}</td>
+                                        </tr>
+                                    ))}
+                                    {filteredMos.length === 0 && (
+                                        <tr>
+                                            <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                                Belum ada data MOS pada proyek ini.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </PermissionGuard>
+            )}
+        </div>
+    );
+}

@@ -478,6 +478,146 @@ async function deleteProject(req, res) {
     }
 }
 
+// Tambahkan fungsi ini di backend/src/controllers/proyekController.js
+async function getProjectWorkspaceContext(req, res) {
+    const { id } = req.params;
+    try {
+        const [projectRows] = await db.query(
+            `SELECT p.*,
+                    (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id AND pm.status = 'active') AS total_anggota,
+                    (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan
+             FROM proyek p
+             WHERE p.id = ?
+             LIMIT 1`,
+            [id]
+        );
+
+        if (!projectRows.length) {
+            return res.status(404).json({ message: 'Proyek tidak ditemukan.' });
+        }
+
+        const project = projectRows[0];
+        const isSuper = isSuperAdminRole(req.user?.role);
+
+        let roleCode = isSuper
+            ? 'SuperAdmin'
+            : req.projectAccess?.roleCode || req.user?.posisi || 'Staff Proyek';
+
+        if (!isSuper && !req.projectAccess?.roleCode) {
+            const [memberRows] = await db.query(
+                `SELECT role_code
+                 FROM project_members
+                 WHERE project_id = ? AND user_id = ? AND status = 'active'
+                 LIMIT 1`,
+                [id, req.user.id]
+            );
+            if (memberRows.length > 0 && memberRows[0].role_code) {
+                roleCode = memberRows[0].role_code;
+            }
+        }
+
+        let permissions = {};
+        if (isSuper) {
+            permissions = {
+                'project.manage': true,
+                'building.manage': true,
+                'member.invite': true,
+                'progress.view': true,
+                'progress.create': true,
+                'progress.export': true,
+                'mos.view': true,
+                'mos.manage': true,
+                'mos.export': true,
+                'analytics.view': true,
+            };
+        } else {
+            const [permRows] = await db.query(
+                `SELECT permission_key, is_allowed
+                 FROM role_permissions
+                 WHERE LOWER(role_name) = LOWER(?)`,
+                [roleCode]
+            );
+
+            if (permRows.length > 0) {
+                permRows.forEach((r) => {
+                    permissions[r.permission_key] = Number(r.is_allowed) === 1;
+                });
+            } else {
+                // Fallback default sesuai role jika tabel role_permissions belum terisi
+                const rNorm = String(roleCode).toLowerCase();
+                const isPm = rNorm.includes('manager') || rNorm === 'pm';
+                const isAdmin = rNorm.includes('admin');
+                const isQs = rNorm.includes('qs') || rNorm.includes('surveyor');
+                const isLog = rNorm.includes('logistik');
+                permissions = {
+                    'project.manage': isPm,
+                    'building.manage': isPm,
+                    'member.invite': isPm,
+                    'progress.view': true,
+                    'progress.create': isPm || isQs,
+                    'progress.export': isPm || isAdmin || isQs,
+                    'mos.view': true,
+                    'mos.manage': isPm || isAdmin || isLog,
+                    'mos.export': isPm || isAdmin || isLog,
+                    'analytics.view': true,
+                };
+            }
+        }
+
+        const [buildings] = await db.query(
+            `SELECT id, proyek_id, nama_bangunan, persentase_progres, created_at
+             FROM proyek_bangunan
+             WHERE proyek_id = ?
+             ORDER BY id ASC`,
+            [id]
+        );
+
+        return res.json({
+            data: {
+                project,
+                role_code: roleCode,
+                is_superadmin: isSuper,
+                permissions,
+                buildings,
+            },
+        });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal memuat konteks workspace proyek.',
+            error: error.message,
+        });
+    }
+}
+
+// Tambahkan di backend/src/controllers/proyekController.js
+async function removeProjectMember(req, res) {
+    const { id, memberId } = req.params;
+    const effectiveRole = req.projectAccess?.roleCode || req.user?.posisi || req.user?.role || '';
+    if (!isSuperAdminRole(req.user?.role) && !isProjectManager(effectiveRole)) {
+        return res.status(403).json({
+            message: 'Hanya Project Manager yang berwenang mengeluarkan anggota proyek.',
+        });
+    }
+
+    try {
+        const [result] = await db.query(
+            `UPDATE project_members
+             SET status = 'inactive'
+             WHERE id = ? AND project_id = ?`,
+            [Number(memberId), Number(id)]
+        );
+        if (result.affectedRows === 0) {
+            return res.status(404).json({ message: 'Anggota proyek tidak ditemukan.' });
+        }
+        return res.json({ message: 'Keanggotaan berhasil dinonaktifkan.' });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal memperbarui status anggota proyek.',
+            error: error.message,
+        });
+    }
+}
+
 module.exports = {
     getAllProjects,
     getBangunanByProject,
