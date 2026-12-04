@@ -15,6 +15,9 @@ import {
     AlertCircle,
     UserMinus,
     RefreshCw,
+    Send,
+    Ban,
+    Search,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -33,8 +36,9 @@ import autoTable from 'jspdf-autotable';
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import { formatDateId, getInvitationStatusMeta } from '../../utils/formatters';
 
-const INVITE_ROLES = [
+const FALLBACK_INVITE_ROLES = [
     'Admin Proyek',
     'QS (Quantity Surveyor)',
     'Logistik',
@@ -77,7 +81,11 @@ export default function ProjectManagerPages({ section = 'overview' }) {
     // Form undangan email
     const [inviteEmail, setInviteEmail] = useState('');
     const [inviteRole, setInviteRole] = useState('QS (Quantity Surveyor)');
+    const [inviteRoles, setInviteRoles] = useState(FALLBACK_INVITE_ROLES);
+    const [emailCheckResult, setEmailCheckResult] = useState(null);
+    const [checkingEmail, setCheckingEmail] = useState(false);
     const [sendingInvite, setSendingInvite] = useState(false);
+    const [busyInviteId, setBusyInviteId] = useState(null);
 
     // Filter monitoring
     const [selectedBuildingId, setSelectedBuildingId] = useState('ALL');
@@ -104,12 +112,15 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         if (!projectId) return;
         setLoading(true);
         try {
-            const [progRes, mosRes, memRes, invRes] = await Promise.all([
+            const [progRes, mosRes, memRes, invRes, rolesRes] = await Promise.all([
                 apiClient.get(`/api/proyek/${projectId}/progress-harian`).catch(() => ({ data: [] })),
                 apiClient.get(`/api/fitur/mos?proyek_id=${projectId}`).catch(() => ({ data: [] })),
                 apiClient.get(`/api/proyek/${projectId}/anggota`).catch(() => ({ data: [] })),
                 apiClient
-                    .get(`/api/proyek/invitations/mine?proyek_id=${projectId}`)
+                    .get(`/api/proyek/${projectId}/invitations`)
+                    .catch(() => ({ data: { data: [] } })),
+                apiClient
+                    .get('/api/proyek/roles/active')
                     .catch(() => ({ data: { data: [] } })),
             ]);
 
@@ -117,6 +128,12 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
             setMembers(Array.isArray(memRes.data) ? memRes.data : memRes.data?.data || []);
             setInvitations(invRes.data?.data || []);
+            const fetchedRoles = (rolesRes.data?.data || [])
+                .map((r) => r.role_name)
+                .filter(Boolean);
+            if (fetchedRoles.length > 0) {
+                setInviteRoles(fetchedRoles);
+            }
         } finally {
             setLoading(false);
         }
@@ -257,6 +274,25 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         }
     };
 
+    const handleCheckEmail = async (emailVal = inviteEmail) => {
+        const clean = String(emailVal || '').trim().toLowerCase();
+        if (!clean || !clean.includes('@')) {
+            setEmailCheckResult(null);
+            return;
+        }
+        setCheckingEmail(true);
+        try {
+            const res = await apiClient.get(
+                `/api/proyek/${projectId}/check-email?email=${encodeURIComponent(clean)}`
+            );
+            setEmailCheckResult(res.data?.data || null);
+        } catch {
+            setEmailCheckResult(null);
+        } finally {
+            setCheckingEmail(false);
+        }
+    };
+
     const handleSendInvitation = async (e) => {
         e.preventDefault();
         if (!inviteEmail.trim()) return;
@@ -268,20 +304,66 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                 requested_role_code: inviteRole,
             });
             setInviteEmail('');
+            setEmailCheckResult(null);
             setFeedback({
                 type: 'success',
                 text:
                     res.data?.message ||
-                    'Permintaan undangan berhasil dikirim ke antrean persetujuan SuperAdmin.',
+                    'Undangan berstatus Pending berhasil dikirim ke pengguna.',
             });
             await loadPmData();
         } catch (err) {
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal mengajukan undangan anggota.',
+                text: err?.response?.data?.message || 'Gagal mengirim undangan anggota.',
             });
         } finally {
             setSendingInvite(false);
+        }
+    };
+
+    const handleResendInvitation = async (invitationId, email) => {
+        setBusyInviteId(invitationId);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await apiClient.post(
+                `/api/proyek/${projectId}/invitations/${invitationId}/resend`
+            );
+            setFeedback({
+                type: 'success',
+                text: res.data?.message || `Undangan untuk ${email} berhasil dikirim ulang.`,
+            });
+            await loadPmData();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal mengirim ulang undangan.',
+            });
+        } finally {
+            setBusyInviteId(null);
+        }
+    };
+
+    const handleCancelInvitation = async (invitationId, email) => {
+        if (!confirm(`Batalkan undangan untuk ${email}?`)) return;
+        setBusyInviteId(invitationId);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await apiClient.post(
+                `/api/proyek/${projectId}/invitations/${invitationId}/cancel`
+            );
+            setFeedback({
+                type: 'success',
+                text: res.data?.message || `Undangan untuk ${email} dibatalkan.`,
+            });
+            await loadPmData();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal membatalkan undangan.',
+            });
+        } finally {
+            setBusyInviteId(null);
         }
     };
 
@@ -740,49 +822,90 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                     <PermissionGuard permission="member.invite">
                         <form
                             onSubmit={handleSendInvitation}
-                            className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                            className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3"
                         >
-                            <div className="md:col-span-5">
-                                <label className="block text-xs text-slate-400 mb-1">
-                                    Email Calon Anggota *
-                                </label>
-                                <input
-                                    type="email"
-                                    required
-                                    value={inviteEmail}
-                                    onChange={(e) => setInviteEmail(e.target.value)}
-                                    placeholder="nama.anggota@domain.com"
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                                />
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                                <div className="md:col-span-5">
+                                    <label className="block text-xs text-slate-400 mb-1">
+                                        Email Calon Anggota *
+                                    </label>
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="email"
+                                            required
+                                            value={inviteEmail}
+                                            onChange={(e) => {
+                                                setInviteEmail(e.target.value);
+                                                setEmailCheckResult(null);
+                                            }}
+                                            placeholder="nama.anggota@domain.com"
+                                            className="flex-1 bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCheckEmail(inviteEmail)}
+                                            disabled={checkingEmail || !inviteEmail.trim()}
+                                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+                                            title="Periksa apakah email sudah terdaftar"
+                                        >
+                                            <Search className="w-3.5 h-3.5" />
+                                            <span>{checkingEmail ? '...' : 'Cek'}</span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="md:col-span-4">
+                                    <label className="block text-xs text-slate-400 mb-1">
+                                        Role di Proyek
+                                    </label>
+                                    <select
+                                        value={inviteRole}
+                                        onChange={(e) => setInviteRole(e.target.value)}
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                    >
+                                        {inviteRoles.map((r) => (
+                                            <option key={r} value={r}>
+                                                {r}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="md:col-span-3">
+                                    <button
+                                        type="submit"
+                                        disabled={
+                                            sendingInvite ||
+                                            emailCheckResult?.already_member ||
+                                            Boolean(emailCheckResult?.pending_invitation)
+                                        }
+                                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                                    >
+                                        <Mail className="w-4 h-4" />
+                                        <span>
+                                            {sendingInvite ? 'Mengirim...' : 'Kirim Undangan'}
+                                        </span>
+                                    </button>
+                                </div>
                             </div>
-                            <div className="md:col-span-4">
-                                <label className="block text-xs text-slate-400 mb-1">
-                                    Role di Proyek
-                                </label>
-                                <select
-                                    value={inviteRole}
-                                    onChange={(e) => setInviteRole(e.target.value)}
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+
+                            {emailCheckResult && (
+                                <div
+                                    className={`px-3.5 py-2.5 rounded-xl text-xs border ${
+                                        emailCheckResult.already_member || emailCheckResult.pending_invitation
+                                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                            : emailCheckResult.user_exists
+                                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                              : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                                    }`}
                                 >
-                                    {INVITE_ROLES.map((r) => (
-                                        <option key={r} value={r}>
-                                            {r}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <div className="md:col-span-3">
-                                <button
-                                    type="submit"
-                                    disabled={sendingInvite}
-                                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
-                                >
-                                    <Mail className="w-4 h-4" />
-                                    <span>
-                                        {sendingInvite ? 'Mengajukan...' : 'Ajukan Undangan'}
-                                    </span>
-                                </button>
-                            </div>
+                                    {emailCheckResult.already_member
+                                        ? `Email ${emailCheckResult.email} sudah terdaftar sebagai anggota aktif di proyek ini.`
+                                        : emailCheckResult.pending_invitation
+                                          ? `Email ${emailCheckResult.email} sudah memiliki undangan berstatus Pending (${emailCheckResult.pending_invitation.requested_role_code}).`
+                                          : emailCheckResult.user_exists
+                                            ? `Akun ditemukan: ${emailCheckResult.existing_user?.nama}. Undangan akan dikirim lewat notifikasi aplikasi dan email.`
+                                            : `Email ${emailCheckResult.email} belum terdaftar. Undangan tetap dikirim ke email dan akan otomatis tertaut saat penerima mendaftar.`}
+                                </div>
+                            )}
                         </form>
                     </PermissionGuard>
 
@@ -844,48 +967,110 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                         </table>
                     </div>
 
-                    {/* Status Permintaan Undangan */}
+                    {/* Status Undangan Proyek */}
                     <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
                         <div className="px-4 py-3 border-b border-slate-800">
                             <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-                                Status Pengajuan Undangan Email ({invitations.length})
+                                Riwayat & Status Undangan Proyek ({invitations.length})
                             </h3>
                         </div>
                         <table className="w-full text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-4 py-3">Email</th>
-                                    <th className="px-4 py-3">Role Diminta</th>
-                                    <th className="px-4 py-3">Role Disetujui</th>
+                                    <th className="px-4 py-3">Penerima</th>
+                                    <th className="px-4 py-3">Role Ditawarkan</th>
+                                    <th className="px-4 py-3">Dikirim / Batas</th>
                                     <th className="px-4 py-3">Status</th>
+                                    <th className="px-4 py-3">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {invitations.map((inv) => (
-                                    <tr key={inv.id}>
-                                        <td className="px-4 py-3 text-white">{inv.invited_email}</td>
-                                        <td className="px-4 py-3">{inv.requested_role_code}</td>
-                                        <td className="px-4 py-3 text-emerald-300">
-                                            {inv.approved_role_code || '-'}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] bg-slate-800 text-slate-200">
-                                                {inv.status === 'approved' || inv.status === 'accepted' ? (
-                                                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                                                ) : inv.status === 'rejected' ? (
-                                                    <AlertCircle className="w-3 h-3 text-rose-400" />
-                                                ) : (
-                                                    <Clock className="w-3 h-3 text-amber-400" />
+                                {invitations.map((inv) => {
+                                    const stMeta = getInvitationStatusMeta(inv.status);
+                                    const canResend = inv.status === 'Pending' || inv.status === 'Expired';
+                                    const canCancel = inv.status === 'Pending';
+                                    const isBusy = busyInviteId === inv.id;
+
+                                    return (
+                                        <tr key={inv.id}>
+                                            <td className="px-4 py-3">
+                                                <div className="font-medium text-white">
+                                                    {inv.invited_user_nama || 'Belum Terdaftar'}
+                                                </div>
+                                                <div className="text-[11px] text-slate-400">
+                                                    {inv.invited_email}
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3 font-medium text-blue-300">
+                                                {inv.approved_role_code || inv.requested_role_code}
+                                            </td>
+                                            <td className="px-4 py-3 whitespace-nowrap">
+                                                <div>{formatDateId(inv.created_at)}</div>
+                                                {inv.expires_at && (
+                                                    <div className="text-[11px] text-slate-500">
+                                                        Batas: {formatDateId(inv.expires_at)}
+                                                    </div>
                                                 )}
-                                                <span>{inv.status}</span>
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <span
+                                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${stMeta.className}`}
+                                                >
+                                                    {inv.status === 'Accepted' ? (
+                                                        <CheckCircle2 className="w-3 h-3" />
+                                                    ) : inv.status === 'Rejected' || inv.status === 'Cancelled' ? (
+                                                        <AlertCircle className="w-3 h-3" />
+                                                    ) : (
+                                                        <Clock className="w-3 h-3" />
+                                                    )}
+                                                    <span>{stMeta.label}</span>
+                                                </span>
+                                                {inv.rejection_reason && (
+                                                    <div className="text-[11px] text-rose-300 mt-1">
+                                                        Alasan: {inv.rejection_reason}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {canResend && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isBusy}
+                                                            onClick={() =>
+                                                                handleResendInvitation(inv.id, inv.invited_email)
+                                                            }
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                                        >
+                                                            <Send className="w-3 h-3" />
+                                                            <span>Kirim Ulang</span>
+                                                        </button>
+                                                    )}
+                                                    {canCancel && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isBusy}
+                                                            onClick={() =>
+                                                                handleCancelInvitation(inv.id, inv.invited_email)
+                                                            }
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                                        >
+                                                            <Ban className="w-3 h-3" />
+                                                            <span>Batalkan</span>
+                                                        </button>
+                                                    )}
+                                                    {!canResend && !canCancel && (
+                                                        <span className="text-slate-500">-</span>
+                                                    )}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                                 {invitations.length === 0 && (
                                     <tr>
-                                        <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
-                                            Belum ada pengajuan undangan pada proyek ini.
+                                        <td colSpan={5} className="px-4 py-5 text-center text-slate-500">
+                                            Belum ada undangan pada proyek ini.
                                         </td>
                                     </tr>
                                 )}

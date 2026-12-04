@@ -1,4 +1,4 @@
-﻿const crypto = require('crypto');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const {
   ACCESS_TOKEN_EXPIRES_IN,
@@ -7,6 +7,14 @@ const {
   getJwtRefreshSecret,
   hashToken,
 } = require('../config/auth');
+const {
+  normalizeSystemRole,
+  normalizePosisi,
+} = require('../config/permissionCatalog');
+
+function resolveTokenRole(user = {}) {
+  return normalizeSystemRole(user?.role) === 'super_admin' ? 'super_admin' : 'user';
+}
 
 function parseDurationToMs(durationStr, fallbackMs) {
   if (typeof durationStr === 'number' && Number.isFinite(durationStr)) {
@@ -27,25 +35,21 @@ function parseDurationToMs(durationStr, fallbackMs) {
   return value * (multipliers[unit] || 1000);
 }
 
-function resolveTokenRole(user = {}) {
-  const rawRole = String(user?.role || '').trim();
-  if (rawRole.toLowerCase() === 'superadmin') {
-    return 'SuperAdmin';
-  }
-  return rawRole || String(user?.posisi || 'Staff Proyek').trim();
-}
-
 function buildAccessToken(user) {
   const secret = getJwtSecret();
-  const posisi = String(user?.posisi || 'Staff Proyek').trim();
   const role = resolveTokenRole(user);
+  // Untuk super_admin, posisi tidak perlu diperiksa (null)
+  const posisi = role === 'super_admin' ? null : normalizePosisi(user?.posisi);
+  const tokenVersion = Number(user?.token_version || 1);
 
   const payload = {
     id: user.id,
     nama: user.nama,
     email: user.email,
-    posisi,
     role,
+    posisi,
+    token_version: tokenVersion,
+    active_project_id: user?.active_project_id || null,
     type: 'access',
   };
 
@@ -76,11 +80,15 @@ function buildRefreshToken(user) {
   const refreshSecret = getJwtRefreshSecret();
   const jti = crypto.randomBytes(16).toString('hex');
   const role = resolveTokenRole(user);
+  const posisi = role === 'super_admin' ? null : normalizePosisi(user?.posisi);
+  const tokenVersion = Number(user?.token_version || 1);
 
   const payload = {
     id: user.id,
     email: user.email,
     role,
+    posisi,
+    token_version: tokenVersion,
     type: 'refresh',
     jti,
   };

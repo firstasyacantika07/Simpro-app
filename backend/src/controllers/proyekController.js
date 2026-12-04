@@ -1,39 +1,37 @@
 const db = require('../config/db');
 const { isSuperAdminRole } = require('../middleware/authMiddleware');
 const {
+    getPermissionsForRole,
+    getActiveProjectRolesFromDb,
+    normalizePosisi,
+    getPosisiDisplayLabel,
+    PERMISSION_CATALOG,
+} = require('../config/permissionCatalog');
+const {
+    checkInviteEmailStatus,
     createInvitationRequest,
     listInvitationsForPm,
+    cancelInvitationByPm,
+    resendInvitationByPm,
     logActivity,
 } = require('../services/invitationService');
 
 const isProjectManager = (posisi = '') => {
-    const normalized = String(posisi).trim().toLowerCase();
-    return (
-        normalized === 'pm' ||
-        normalized === 'proyek manager' ||
-        normalized === 'project manager' ||
-        normalized.includes('project manager') ||
-        normalized.includes('proyek manager')
-    );
+    return normalizePosisi(posisi) === 'project_manager';
 };
 
 async function getAllProjects(req, res) {
     try {
         if (isSuperAdminRole(req.user?.role)) {
             const [rows] = await db.query('SELECT * FROM proyek ORDER BY created_at DESC, id DESC');
-            return res.json(rows);
-        }
-
-        if (isProjectManager(req.user?.posisi || req.user?.role_di_proyek)) {
-            const [rows] = await db.query(
-                `SELECT DISTINCT p.*, pm.role_code AS role_di_proyek, pm.status AS status_keanggotaan
-         FROM proyek p
-         LEFT JOIN project_members pm
-           ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'active'
-         ORDER BY p.created_at DESC, p.id DESC`,
-                [req.user.id]
+            const fullPerms = Object.fromEntries(PERMISSION_CATALOG.map((p) => [p.key, true]));
+            return res.json(
+                rows.map((r) => ({
+                    ...r,
+                    role_di_proyek: 'SuperAdmin',
+                    permissions: fullPerms,
+                }))
             );
-            return res.json(rows);
         }
 
         const [rows] = await db.query(
@@ -51,10 +49,36 @@ async function getAllProjects(req, res) {
        ORDER BY p.created_at DESC, p.id DESC`,
             [req.user.id, req.user.id, req.user.email || '']
         );
-        return res.json(rows);
+
+        const rolePermCache = new Map();
+        const enriched = [];
+        for (const r of rows) {
+            const roleCode = r.role_di_proyek || req.user?.posisi || 'Staff Proyek';
+            if (!rolePermCache.has(roleCode)) {
+                rolePermCache.set(roleCode, await getPermissionsForRole(roleCode));
+            }
+            enriched.push({
+                ...r,
+                role_di_proyek: roleCode,
+                permissions: rolePermCache.get(roleCode),
+            });
+        }
+        return res.json(enriched);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal mengambil data proyek',
+            error: error.message,
+        });
+    }
+}
+
+async function getActiveRolesForWorkspace(req, res) {
+    try {
+        const roles = await getActiveProjectRolesFromDb({ includeSuperAdmin: false });
+        return res.json({ data: roles });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal memuat daftar role aktif.',
             error: error.message,
         });
     }
@@ -95,9 +119,13 @@ async function getBangunanByProject(req, res) {
 }
 
 async function createBangunan(req, res) {
-    if (!isProjectManager(req.user?.posisi || req.user?.role)) {
+    const allowed =
+        isSuperAdminRole(req.user?.role) ||
+        Boolean(req.projectAccess?.permissions?.['building.manage']) ||
+        isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
+    if (!allowed) {
         return res.status(403).json({
-            message: 'Hanya Project Manager / PM yang berwenang menambahkan bangunan.',
+            message: 'Anda tidak memiliki hak akses untuk menambahkan bangunan pada proyek ini.',
         });
     }
 
@@ -147,9 +175,13 @@ async function createBangunan(req, res) {
 }
 
 async function deleteBangunan(req, res) {
-    if (!isProjectManager(req.user?.posisi || req.user?.role)) {
+    const allowed =
+        isSuperAdminRole(req.user?.role) ||
+        Boolean(req.projectAccess?.permissions?.['building.manage']) ||
+        isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
+    if (!allowed) {
         return res.status(403).json({
-            message: 'Hanya Project Manager / PM yang berwenang menghapus bangunan.',
+            message: 'Anda tidak memiliki hak akses untuk menghapus bangunan pada proyek ini.',
         });
     }
 
@@ -245,8 +277,81 @@ async function getMyInvitationRequests(req, res) {
         const rows = await listInvitationsForPm(req.user, projectId);
         return res.json({ data: rows });
     } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({ message: error.message });
+        }
         return res.status(500).json({
-            message: 'Gagal memuat permintaan undangan',
+            message: 'Gagal memuat daftar undangan proyek',
+            error: error.message,
+        });
+    }
+}
+
+async function getProjectInvitations(req, res) {
+    try {
+        const rows = await listInvitationsForPm(req.user, Number(req.params.id));
+        return res.json({ data: rows });
+    } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({ message: error.message });
+        }
+        return res.status(500).json({
+            message: 'Gagal memuat daftar undangan proyek',
+            error: error.message,
+        });
+    }
+}
+
+async function checkInviteEmail(req, res) {
+    try {
+        const result = await checkInviteEmailStatus(Number(req.params.id), req.query?.email || '');
+        return res.json({ data: result });
+    } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({ message: error.message });
+        }
+        return res.status(500).json({
+            message: 'Gagal memeriksa email undangan',
+            error: error.message,
+        });
+    }
+}
+
+async function cancelProjectInvitation(req, res) {
+    try {
+        const result = await cancelInvitationByPm({
+            user: req.user,
+            projectId: Number(req.params.id),
+            invitationId: Number(req.params.invitationId),
+            ipAddress: req.ip,
+        });
+        return res.json(result);
+    } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({ message: error.message });
+        }
+        return res.status(500).json({
+            message: 'Gagal membatalkan undangan proyek',
+            error: error.message,
+        });
+    }
+}
+
+async function resendProjectInvitation(req, res) {
+    try {
+        const result = await resendInvitationByPm({
+            user: req.user,
+            projectId: Number(req.params.id),
+            invitationId: Number(req.params.invitationId),
+            ipAddress: req.ip,
+        });
+        return res.json(result);
+    } catch (error) {
+        if (error.status) {
+            return res.status(error.status).json({ message: error.message });
+        }
+        return res.status(500).json({
+            message: 'Gagal mengirim ulang undangan proyek',
             error: error.message,
         });
     }
@@ -286,9 +391,18 @@ async function requestProjectInvitation(req, res) {
 }
 
 async function createProject(req, res) {
-    if (!isProjectManager(req.user?.posisi || req.user?.role)) {
+    let canCreate =
+        isSuperAdminRole(req.user?.role) ||
+        isProjectManager(req.user?.posisi || req.user?.role);
+
+    if (!canCreate && req.user?.posisi) {
+        const perms = await getPermissionsForRole(req.user.posisi);
+        canCreate = Boolean(perms['project.manage']);
+    }
+
+    if (!canCreate) {
         return res.status(403).json({
-            message: 'Hanya Project Manager / PM yang berwenang menambahkan proyek.',
+            message: 'Hanya Project Manager / SuperAdmin yang berwenang menambahkan proyek.',
         });
     }
 
@@ -346,11 +460,11 @@ async function createProject(req, res) {
         );
 
         const projectId = result.insertId;
-        if (req.user?.id && isProjectManager(req.user?.posisi || req.user?.role)) {
+        if (req.user?.id && !isSuperAdminRole(req.user?.role)) {
             await db.query(
                 `INSERT INTO project_members (project_id, user_id, role_code, status)
          VALUES (?, ?, 'Project Manager', 'active')
-         ON DUPLICATE KEY UPDATE status = 'active'`,
+         ON DUPLICATE KEY UPDATE role_code = 'Project Manager', status = 'active'`,
                 [projectId, req.user.id]
             );
         }
@@ -379,7 +493,11 @@ async function createProject(req, res) {
 }
 
 async function updateProject(req, res) {
-    if (!isProjectManager(req.user?.posisi || req.user?.role)) {
+    const allowed =
+        isSuperAdminRole(req.user?.role) ||
+        Boolean(req.projectAccess?.permissions?.['project.manage']) ||
+        isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
+    if (!allowed) {
         return res.status(403).json({
             message: 'Hanya Project Manager / PM yang berwenang memperbarui proyek.',
         });
@@ -456,7 +574,11 @@ async function updateProject(req, res) {
 }
 
 async function deleteProject(req, res) {
-    if (!isProjectManager(req.user?.posisi || req.user?.role)) {
+    const allowed =
+        isSuperAdminRole(req.user?.role) ||
+        Boolean(req.projectAccess?.permissions?.['project.manage']) ||
+        isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
+    if (!allowed) {
         return res.status(403).json({
             message: 'Hanya Project Manager / PM yang berwenang menghapus proyek.',
         });
@@ -499,9 +621,14 @@ async function getProjectWorkspaceContext(req, res) {
         const project = projectRows[0];
         const isSuper = isSuperAdminRole(req.user?.role);
 
+        const posisi = isSuper
+            ? null
+            : normalizePosisi(req.projectAccess?.posisi || req.projectAccess?.roleCode || req.user?.posisi) ||
+              'staff_proyek';
+
         let roleCode = isSuper
-            ? 'SuperAdmin'
-            : req.projectAccess?.roleCode || req.user?.posisi || 'Staff Proyek';
+            ? 'Super Admin'
+            : req.projectAccess?.roleCode || getPosisiDisplayLabel(posisi);
 
         if (!isSuper && !req.projectAccess?.roleCode) {
             const [memberRows] = await db.query(
@@ -516,52 +643,9 @@ async function getProjectWorkspaceContext(req, res) {
             }
         }
 
-        let permissions = {};
-        if (isSuper) {
-            permissions = {
-                'project.manage': true,
-                'building.manage': true,
-                'member.invite': true,
-                'progress.view': true,
-                'progress.create': true,
-                'progress.export': true,
-                'mos.view': true,
-                'mos.manage': true,
-                'mos.export': true,
-                'analytics.view': true,
-            };
-        } else {
-            const [permRows] = await db.query(
-                `SELECT permission_key, is_allowed
-                 FROM role_permissions
-                 WHERE LOWER(role_name) = LOWER(?)`,
-                [roleCode]
-            );
-
-            if (permRows.length > 0) {
-                permRows.forEach((r) => {
-                    permissions[r.permission_key] = Number(r.is_allowed) === 1;
-                });
-            } else {
-                // Fallback default sesuai role jika tabel role_permissions belum terisi
-                const rNorm = String(roleCode).toLowerCase();
-                const isPm = rNorm.includes('manager') || rNorm === 'pm';
-                const isAdmin = rNorm.includes('admin');
-                const isQs = rNorm.includes('qs') || rNorm.includes('surveyor');
-                const isLog = rNorm.includes('logistik');
-                permissions = {
-                    'project.manage': isPm,
-                    'building.manage': isPm,
-                    'member.invite': isPm,
-                    'progress.view': true,
-                    'progress.create': isPm || isQs,
-                    'progress.export': isPm || isAdmin || isQs,
-                    'mos.view': true,
-                    'mos.manage': isPm || isAdmin || isLog,
-                    'mos.export': isPm || isAdmin || isLog,
-                    'analytics.view': true,
-                };
-            }
+        let permissions = req.projectAccess?.permissions || null;
+        if (!permissions) {
+            permissions = await getPermissionsForRole(isSuper ? 'super_admin' : posisi || roleCode);
         }
 
         const [buildings] = await db.query(
@@ -575,6 +659,8 @@ async function getProjectWorkspaceContext(req, res) {
         return res.json({
             data: {
                 project,
+                role: isSuper ? 'super_admin' : 'user',
+                posisi,
                 role_code: roleCode,
                 is_superadmin: isSuper,
                 permissions,
@@ -620,14 +706,21 @@ async function removeProjectMember(req, res) {
 
 module.exports = {
     getAllProjects,
+    getActiveRolesForWorkspace,
     getBangunanByProject,
     createBangunan,
     deleteBangunan,
     getProgressHarianByProject,
     getProjectMembers,
     getMyInvitationRequests,
+    getProjectInvitations,
+    checkInviteEmail,
     requestProjectInvitation,
+    cancelProjectInvitation,
+    resendProjectInvitation,
     createProject,
     updateProject,
     deleteProject,
+    getProjectWorkspaceContext,
+    removeProjectMember,
 };

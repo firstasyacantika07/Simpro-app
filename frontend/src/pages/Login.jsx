@@ -7,16 +7,9 @@ import apiClient, {
     refreshAccessToken,
     setAuthSession,
 } from '../api/axiosClient';
+import { resolvePostLoginPath } from '../utils/roleRouting';
 
 const PROJECT_BG_IMAGE = backgroundImage;
-
-function isSuperAdminUser(user) {
-    return String(user?.role || '').trim().toLowerCase() === 'superadmin';
-}
-
-function resolvePostLoginPath(user) {
-    return isSuperAdminUser(user) ? '/superadmin' : '/portal';
-}
 
 export default function Login() {
     const navigate = useNavigate();
@@ -25,6 +18,7 @@ export default function Login() {
     const inviteToken = String(
         searchParams.get('invite_token') || searchParams.get('token') || ''
     ).trim();
+    const sessionUpdatedNotice = searchParams.get('reason') === 'session_updated';
 
     const [identifier, setIdentifier] = useState('');
     const [password, setPassword] = useState('');
@@ -259,6 +253,13 @@ export default function Login() {
                             Masukkan nama atau email dan password untuk mengakses SIMPRO.
                         </p>
                     </div>
+
+                    {/* Session Updated Notice */}
+                    {sessionUpdatedNotice && (
+                        <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs px-4 py-3 rounded-lg mb-5 text-left">
+                            Hak akses atau posisi Anda telah diperbarui oleh Super Admin. Silakan login kembali untuk memuat akses terbaru.
+                        </div>
+                    )}
 
                     {/* Invite Token Notice */}
                     {inviteToken && (

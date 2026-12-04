@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { isSuperAdminRole } = require('../middleware/authMiddleware');
 
 async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
     if (!proyekId) return;
@@ -125,6 +126,11 @@ const getAllProgress = async (req, res) => {
         if (proyek_id) {
             conditions.push('ph.proyek_id = ?');
             params.push(proyek_id);
+        } else if (!isSuperAdminRole(req.user?.role)) {
+            conditions.push(`ph.proyek_id IN (
+                SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
+            )`);
+            params.push(req.user.id);
         }
         if (bangunan_id) {
             conditions.push('ph.bangunan_id = ?');

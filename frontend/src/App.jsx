@@ -1,112 +1,175 @@
 import { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import SuperAdminPanel from './components/SuperAdminPanel';
 import GlobalPortalPage from './pages/GlobalPortalPage';
+import WaitingInvitationPage from './pages/WaitingInvitationPage';
+import PositionDashboardPage from './pages/PositionDashboardPage';
+import AccessDeniedPage from './components/AccessDeniedPage';
 import ProjectWorkspaceLayout from './components/workspace/ProjectWorkspaceLayout';
 import ProjectManagerPages from './pages/workspace/ProjectManagerPages';
 import WorkspaceOverviewRouter from './pages/workspace/WorkspaceOverviewRouter';
 import QsWorkspacePages from './pages/workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './pages/workspace/LogistikWorkspacePages';
 import StaffProyekPages from './pages/workspace/StaffProyekPages';
-import {
+import apiClient, {
   getAccessToken,
   getStoredUser,
   refreshAccessToken,
+  setAuthSession,
   clearAuthSession,
 } from './api/axiosClient';
+import {
+  normalizeSystemRole,
+  normalizePosisiKey,
+  isRecognizedRole,
+  resolvePostLoginPath,
+} from './utils/roleRouting';
 
-function isSuperAdminUser(user) {
-  return String(user?.role || '').trim().toLowerCase() === 'superadmin';
-}
-
-function ProtectedRoute({ children, requireSuperAdmin = false, allowSuperAdminInWorkspace = false }) {
-  const [status, setStatus] = useState(() => {
-    const token = getAccessToken();
-    const user = getStoredUser();
-    if (token && user) return 'authenticated';
-    if (!user) return 'unauthenticated';
-    return 'checking';
+/**
+ * Guard Autentikasi & Otorisasi Berbasis Verifikasi Backend:
+ * - Tidak hanya mengandalkan localStorage: memverifikasi sesi melalui /api/auth/me atau /api/auth/refresh
+ * - Memeriksa role ('super_admin' | 'user') terlebih dahulu
+ * - Jika role = 'super_admin', tidak memeriksa posisi
+ * - Jika role = 'user', memeriksa posisi ('project_manager' | 'admin_proyek' | 'qs' | 'logistik' | 'staff_proyek')
+ * - Jika role tidak dikenali -> tampilkan halaman Access Denied
+ * - Jika role = 'user' namun posisi belum ditentukan -> arahkan ke /waiting-invitation
+ */
+function AuthAndRoleGuard({
+  children,
+  allowedRoles = ['super_admin', 'user'],
+  allowedPosisi = null,
+  requirePosisi = false,
+  renderWithUser = null,
+}) {
+  const location = useLocation();
+  const [authState, setAuthState] = useState({
+    status: 'checking',
+    user: null,
   });
 
   useEffect(() => {
     let active = true;
 
-    async function verifyOrRefresh() {
-      const token = getAccessToken();
-      const user = getStoredUser();
-
-      if (!user) {
-        clearAuthSession();
-        if (active) setStatus('unauthenticated');
-        return;
-      }
-
-      if (token) {
-        if (active) setStatus('authenticated');
-        return;
-      }
+    async function verifySessionFromBackend() {
+      const existingToken = getAccessToken();
 
       try {
-        await refreshAccessToken();
+        if (!existingToken) {
+          const refreshed = await refreshAccessToken();
+          if (!active) return;
+          if (!refreshed?.accessToken) {
+            clearAuthSession();
+            setAuthState({ status: 'unauthenticated', user: null });
+            return;
+          }
+        }
+
+        const meRes = await apiClient.get('/api/auth/me');
         if (!active) return;
-        setStatus(getStoredUser() ? 'authenticated' : 'unauthenticated');
+        const verifiedUser = meRes.data?.user;
+        if (!verifiedUser) {
+          clearAuthSession();
+          setAuthState({ status: 'unauthenticated', user: null });
+          return;
+        }
+
+        setAuthSession({ user: verifiedUser });
+        setAuthState({ status: 'authenticated', user: verifiedUser });
       } catch {
         if (!active) return;
-        if (getStoredUser()) {
-          setStatus('authenticated');
-        } else {
-          clearAuthSession();
-          setStatus('unauthenticated');
-        }
+        // Jika gagal autentikasi (401/refresh invalid), bersihkan sesi dan arahkan ke login
+        clearAuthSession();
+        setAuthState({ status: 'unauthenticated', user: null });
       }
     }
 
-    if (status === 'checking') {
-      verifyOrRefresh();
-    }
+    verifySessionFromBackend();
+
+    const handleFocus = () => {
+      verifySessionFromBackend();
+    };
+    window.addEventListener('focus', handleFocus);
 
     return () => {
       active = false;
+      window.removeEventListener('focus', handleFocus);
     };
-  }, [status]);
+  }, [location.pathname]);
 
-  if (status === 'checking') {
+  if (authState.status === 'checking') {
     return (
       <div className="min-h-screen bg-[#070c16] text-slate-300 flex items-center justify-center text-sm">
-        Memeriksa sesi autentikasi...
+        Memverifikasi autentikasi, role, dan posisi...
       </div>
     );
   }
 
-  if (status === 'unauthenticated') {
+  if (authState.status === 'unauthenticated' || !authState.user) {
     return <Navigate to="/login" replace />;
   }
 
-  const currentUser = getStoredUser();
+  const verifiedUser = authState.user;
+  const sysRole = normalizeSystemRole(verifiedUser.role);
 
-  if (requireSuperAdmin && !isSuperAdminUser(currentUser)) {
-    return <Navigate to="/portal" replace />;
+  // 1. Jika role tidak dikenali -> halaman akses ditolak
+  if (!isRecognizedRole(verifiedUser)) {
+    return (
+      <AccessDeniedPage
+        title="Role Tidak Dikenali"
+        message={`Kategori role "${verifiedUser.role || '-'}" tidak terdaftar pada sistem SIMPRO.`}
+      />
+    );
   }
 
-  if (!requireSuperAdmin && !allowSuperAdminInWorkspace && isSuperAdminUser(currentUser)) {
-    return <Navigate to="/superadmin" replace />;
+  // 2. Cek izin role untuk rute ini
+  const normalizedAllowedRoles = allowedRoles.map(normalizeSystemRole);
+  if (!normalizedAllowedRoles.includes(sysRole)) {
+    return (
+      <AccessDeniedPage
+        title="Akses Ditolak (403)"
+        message="Kategori role akun Anda tidak diizinkan mengakses halaman ini."
+      />
+    );
+  }
+
+  // 3. Jika role = 'user', lanjutkan pengecekan atribut posisi (jangan cek posisi untuk super_admin)
+  if (sysRole === 'user') {
+    const userPosisi = normalizePosisiKey(verifiedUser.posisi);
+
+    if (requirePosisi && !userPosisi) {
+      return <Navigate to="/waiting-invitation" replace />;
+    }
+
+    if (Array.isArray(allowedPosisi) && allowedPosisi.length > 0) {
+      const normalizedAllowedPosisi = allowedPosisi.map(normalizePosisiKey);
+      if (!userPosisi) {
+        return <Navigate to="/waiting-invitation" replace />;
+      }
+      if (!normalizedAllowedPosisi.includes(userPosisi)) {
+        return (
+          <AccessDeniedPage
+            title="Akses Posisi Ditolak (403)"
+            message="Halaman ini hanya tersedia untuk posisi pekerjaan tertentu."
+          />
+        );
+      }
+    }
+  }
+
+  if (typeof renderWithUser === 'function') {
+    return renderWithUser(verifiedUser, (updatedUser) => {
+      setAuthSession({ user: updatedUser });
+      setAuthState({ status: 'authenticated', user: updatedUser });
+    });
   }
 
   return children;
 }
 
-function SuperAdminRouteElement() {
-  return <SuperAdminPanel currentUser={getStoredUser()} />;
-}
-
-function GlobalPortalRouteElement() {
-  return <GlobalPortalPage currentUser={getStoredUser()} />;
-}
-
-function ProjectWorkspaceRouteElement() {
-  return <ProjectWorkspaceLayout currentUser={getStoredUser()} />;
+function DashboardRedirectElement({ user }) {
+  return <Navigate to={resolvePostLoginPath(user || getStoredUser())} replace />;
 }
 
 function App() {
@@ -116,14 +179,100 @@ function App() {
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/unauthorized" element={<AccessDeniedPage />} />
 
-        {/* SuperAdmin Control Center */}
+        {/* Dashboard Super Admin (role = super_admin, tanpa cek posisi) */}
+        <Route
+          path="/super-admin/dashboard"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['super_admin']}
+              renderWithUser={(user) => <SuperAdminPanel currentUser={user} />}
+            />
+          }
+        />
         <Route
           path="/superadmin"
+          element={<Navigate to="/super-admin/dashboard" replace />}
+        />
+
+        {/* Dashboard Khusus per Posisi (role = user + switch posisi) */}
+        <Route
+          path="/project-manager/dashboard"
           element={
-            <ProtectedRoute requireSuperAdmin>
-              <SuperAdminRouteElement />
-            </ProtectedRoute>
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              allowedPosisi={['project_manager']}
+              requirePosisi
+              renderWithUser={(user) => (
+                <PositionDashboardPage currentUser={user} expectedPosisi="project_manager" />
+              )}
+            />
+          }
+        />
+        <Route
+          path="/admin-proyek/dashboard"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              allowedPosisi={['admin_proyek']}
+              requirePosisi
+              renderWithUser={(user) => (
+                <PositionDashboardPage currentUser={user} expectedPosisi="admin_proyek" />
+              )}
+            />
+          }
+        />
+        <Route
+          path="/qs/dashboard"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              allowedPosisi={['qs']}
+              requirePosisi
+              renderWithUser={(user) => (
+                <PositionDashboardPage currentUser={user} expectedPosisi="qs" />
+              )}
+            />
+          }
+        />
+        <Route
+          path="/logistik/dashboard"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              allowedPosisi={['logistik']}
+              requirePosisi
+              renderWithUser={(user) => (
+                <PositionDashboardPage currentUser={user} expectedPosisi="logistik" />
+              )}
+            />
+          }
+        />
+        <Route
+          path="/staff-proyek/dashboard"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              allowedPosisi={['staff_proyek']}
+              requirePosisi
+              renderWithUser={(user) => (
+                <PositionDashboardPage currentUser={user} expectedPosisi="staff_proyek" />
+              )}
+            />
+          }
+        />
+
+        {/* Halaman Menunggu Undangan (role = user, posisi belum ditentukan) */}
+        <Route
+          path="/waiting-invitation"
+          element={
+            <AuthAndRoleGuard
+              allowedRoles={['user']}
+              renderWithUser={(user, onUpdated) => (
+                <WaitingInvitationPage currentUser={user} onUserUpdated={onUpdated} />
+              )}
+            />
           }
         />
 
@@ -131,19 +280,21 @@ function App() {
         <Route
           path="/portal"
           element={
-            <ProtectedRoute allowSuperAdminInWorkspace>
-              <GlobalPortalRouteElement />
-            </ProtectedRoute>
+            <AuthAndRoleGuard
+              allowedRoles={['super_admin', 'user']}
+              renderWithUser={(user) => <GlobalPortalPage currentUser={user} />}
+            />
           }
         />
 
-        {/* Redirect rute lama /dashboard ke /portal */}
+        {/* Redirect rute /dashboard sesuai role & posisi aktif */}
         <Route
           path="/dashboard"
           element={
-            <ProtectedRoute allowSuperAdminInWorkspace>
-              <Navigate to="/portal" replace />
-            </ProtectedRoute>
+            <AuthAndRoleGuard
+              allowedRoles={['super_admin', 'user']}
+              renderWithUser={(user) => <DashboardRedirectElement user={user} />}
+            />
           }
         />
 
@@ -151,9 +302,11 @@ function App() {
         <Route
           path="/projects/:projectId"
           element={
-            <ProtectedRoute allowSuperAdminInWorkspace>
-              <ProjectWorkspaceRouteElement />
-            </ProtectedRoute>
+            <AuthAndRoleGuard
+              allowedRoles={['super_admin', 'user']}
+              requirePosisi
+              renderWithUser={(user) => <ProjectWorkspaceLayout currentUser={user} />}
+            />
           }
         >
           <Route index element={<Navigate to="overview" replace />} />

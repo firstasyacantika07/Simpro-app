@@ -104,6 +104,15 @@ apiClient.interceptors.response.use(
             return Promise.reject(error);
         }
 
+        const errorCode = error?.response?.data?.code;
+        if (errorCode === 'SESSION_INVALIDATED') {
+            clearAuthSession();
+            if (window.location.pathname !== '/login') {
+                window.location.replace('/login?reason=session_updated');
+            }
+            return Promise.reject(error);
+        }
+
         const reqUrl = String(originalRequest.url || '');
         const isAuthEndpoint =
             reqUrl.includes('/api/auth/login') ||

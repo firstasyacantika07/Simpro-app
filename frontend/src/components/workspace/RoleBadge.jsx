@@ -1,9 +1,11 @@
+import { normalizePosisiKey, POSISI_LABELS } from '../../utils/roleRouting';
+
 const ROLE_STYLES = {
-    superadmin: {
+    super_admin: {
         label: 'Super Admin',
         className: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
     },
-    pm: {
+    project_manager: {
         label: 'Project Manager',
         className: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
     },
@@ -12,7 +14,7 @@ const ROLE_STYLES = {
         className: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
     },
     qs: {
-        label: 'QS',
+        label: 'QS (Quantity Surveyor)',
         className: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     },
     logistik: {
@@ -25,24 +27,11 @@ const ROLE_STYLES = {
     },
 };
 
-function normalizeRoleKey(role) {
-    const raw = String(role || '').trim().toLowerCase();
-    if (!raw) return 'staff_proyek';
-    if (raw.includes('super')) return 'superadmin';
-    if (raw === 'pm' || raw.includes('project manager') || raw.includes('proyek manager')) {
-        return 'pm';
-    }
-    if (raw.includes('admin')) return 'admin_proyek';
-    if (raw === 'qs' || raw.includes('quantity')) return 'qs';
-    if (raw.includes('logistik')) return 'logistik';
-    if (raw.includes('staff')) return 'staff_proyek';
-    return raw.replace(/\s+/g, '_');
-}
-
-export default function RoleBadge({ role, className = '' }) {
-    const key = normalizeRoleKey(role);
+export default function RoleBadge({ role, roleCode, roleKey, className = '' }) {
+    const raw = roleKey || roleCode || role;
+    const key = normalizePosisiKey(raw);
     const meta = ROLE_STYLES[key] || {
-        label: String(role || 'Anggota Proyek'),
+        label: key ? POSISI_LABELS[key] || String(raw) : 'Belum Ditentukan',
         className: 'bg-slate-700/40 text-slate-200 border-slate-600/50',
     };
 

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { authenticateToken, authorizeRoles } = require('../middleware/authMiddleware');
+const { authenticateToken } = require('../middleware/authMiddleware');
+const { requireProjectAccess } = require('../middleware/projectAccessMiddleware');
 const {
     getAllMos,
     createMos,
@@ -17,15 +18,43 @@ const MOS_WRITE_ROLES = [
 ];
 
 // GET /mos
-router.get('/mos', authenticateToken, getAllMos);
+router.get(
+    '/mos',
+    authenticateToken,
+    requireProjectAccess({ permissionKey: 'mos.view', optionalProject: true }),
+    getAllMos
+);
 
 // POST /mos
-router.post('/mos', authenticateToken, authorizeRoles(...MOS_WRITE_ROLES), createMos);
+router.post(
+    '/mos',
+    authenticateToken,
+    requireProjectAccess({ allowedRoles: MOS_WRITE_ROLES, permissionKey: 'mos.manage' }),
+    createMos
+);
 
 // PUT /mos/:id
-router.put('/mos/:id', authenticateToken, authorizeRoles(...MOS_WRITE_ROLES), updateMos);
+router.put(
+    '/mos/:id',
+    authenticateToken,
+    requireProjectAccess({
+        allowedRoles: MOS_WRITE_ROLES,
+        permissionKey: 'mos.manage',
+        entityTable: 'mos',
+    }),
+    updateMos
+);
 
 // DELETE /mos/:id
-router.delete('/mos/:id', authenticateToken, authorizeRoles(...MOS_WRITE_ROLES), deleteMos);
+router.delete(
+    '/mos/:id',
+    authenticateToken,
+    requireProjectAccess({
+        allowedRoles: MOS_WRITE_ROLES,
+        permissionKey: 'mos.manage',
+        entityTable: 'mos',
+    }),
+    deleteMos
+);
 
 module.exports = router;

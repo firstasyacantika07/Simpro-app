@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { authenticateToken, authorizeRoles } = require('../middleware/authMiddleware');
+const { authenticateToken } = require('../middleware/authMiddleware');
+const { requireProjectAccess } = require('../middleware/projectAccessMiddleware');
 const logistikController = require('../controllers/logistikController');
 
 const LOGISTIK_WRITE_ROLES = [
@@ -15,7 +16,7 @@ router.get('/suppliers', authenticateToken, logistikController.listSuppliers);
 router.post(
     '/suppliers/quick-add',
     authenticateToken,
-    authorizeRoles(...LOGISTIK_WRITE_ROLES),
+    requireProjectAccess({ allowedRoles: LOGISTIK_WRITE_ROLES, permissionKey: 'mos.manage', optionalProject: true }),
     logistikController.createSupplierQuick
 );
 
@@ -23,14 +24,14 @@ router.get('/materials', authenticateToken, logistikController.listMaterialMaste
 router.post(
     '/materials/quick-add',
     authenticateToken,
-    authorizeRoles(...LOGISTIK_WRITE_ROLES),
+    requireProjectAccess({ allowedRoles: LOGISTIK_WRITE_ROLES, permissionKey: 'mos.manage', optionalProject: true }),
     logistikController.createMaterialQuick
 );
 
 router.post(
     '/mos/incoming-batch',
     authenticateToken,
-    authorizeRoles(...LOGISTIK_WRITE_ROLES),
+    requireProjectAccess({ allowedRoles: LOGISTIK_WRITE_ROLES, permissionKey: 'mos.manage' }),
     logistikController.createIncomingBatch
 );
 

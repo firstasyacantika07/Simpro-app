@@ -1,12 +1,21 @@
 const db = require('../config/db');
+const { isSuperAdminRole } = require('../middleware/authMiddleware');
 
 // GET /mos
 const getAllMos = async (req, res) => {
     const { proyek_id } = req.query;
     try {
         const params = [];
-        const whereSql = proyek_id ? 'WHERE proyek_id = ?' : '';
-        if (proyek_id) params.push(proyek_id);
+        let whereSql = '';
+        if (proyek_id) {
+            whereSql = 'WHERE proyek_id = ?';
+            params.push(proyek_id);
+        } else if (!isSuperAdminRole(req.user?.role)) {
+            whereSql = `WHERE proyek_id IN (
+                SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
+            )`;
+            params.push(req.user.id);
+        }
 
         const [rows] = await db.query(
             `SELECT * FROM mos ${whereSql} ORDER BY tanggal_update DESC, id DESC`,

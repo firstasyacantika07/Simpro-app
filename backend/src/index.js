@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 
+const { ensureSchema } = require('./config/ensureSchema');
 const authRoutes = require('./routes/authRoutes');
 const { authenticateToken } = require('./middleware/authMiddleware');
 const proyekRoutes = require('./routes/proyekRoutes');
@@ -13,6 +14,7 @@ const mosExportRoutes = require('./routes/mosExportRoutes');
 const superAdminRoutes = require('./routes/superAdminRoutes');
 const superAdminRoleRoutes = require('./routes/superAdminRoleRoutes');
 const logistikRoutes = require('./routes/logistikRoutes');
+const invitationRoutes = require('./routes/invitationRoutes');
 
 
 const app = express();
@@ -45,6 +47,9 @@ app.use(cookieParser());
 
 // Endpoint autentikasi & verifikasi undangan registrasi
 app.use('/api/auth', authRoutes);
+
+// Endpoint undangan & notifikasi pengguna
+app.use('/api/invitations', invitationRoutes);
 
 // Endpoint SuperAdmin
 app.use('/api/superadmin', superAdminRoutes);
@@ -87,4 +92,7 @@ process.on('uncaughtException', (err) => {
 
 app.listen(PORT, () => {
   console.log(`SIMPRO Backend berjalan di port ${PORT}`);
+  ensureSchema().catch((err) => {
+    console.warn('[DB SCHEMA INIT WARN]:', err.message);
+  });
 });

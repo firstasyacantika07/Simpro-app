@@ -2,6 +2,11 @@ const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const db = require('../config/db');
 const { normalizeRole, isSuperAdminRole } = require('../middleware/authMiddleware');
+const {
+    getActiveProjectRolesFromDb,
+    isSystemProtectedRole,
+    normalizePosisi,
+} = require('../config/permissionCatalog');
 
 const ALLOWED_PROJECT_ROLES = [
     'Project Manager',
@@ -9,24 +14,12 @@ const ALLOWED_PROJECT_ROLES = [
     'Staff Proyek',
     'Logistik',
     'QS (Quantity Surveyor)',
-    'Pengawas',
-    'Business Analyst',
-    'Team Developer',
 ];
 
 async function getActiveProjectRoles() {
-    try {
-        const [rows] = await db.query(
-            'SELECT role_name FROM project_roles WHERE is_active = 1 ORDER BY id ASC'
-        );
-        if (Array.isArray(rows) && rows.length > 0) {
-            const dbRoles = rows
-                .map((r) => String(r.role_name || '').trim())
-                .filter(Boolean);
-            return Array.from(new Set(['Project Manager', ...dbRoles]));
-        }
-    } catch (_) {
-        // Fallback ke daftar role statis jika tabel project_roles belum tersedia
+    const rows = await getActiveProjectRolesFromDb({ includeSuperAdmin: false });
+    if (Array.isArray(rows) && rows.length > 0) {
+        return rows.map((r) => String(r.role_name || '').trim()).filter(Boolean);
     }
     return ALLOWED_PROJECT_ROLES;
 }
@@ -48,8 +41,7 @@ async function resolveCanonicalRoleFromDb(roleVal = '') {
 }
 
 function isPmRole(roleVal = '') {
-    const n = normalizeRole(roleVal);
-    return ['pm', 'project manager', 'proyek manager'].includes(n);
+    return normalizePosisi(roleVal) === 'project_manager';
 }
 
 function createMailTransporter() {
@@ -92,6 +84,20 @@ async function logActivity(connOrDb, payload) {
     }
 }
 
+async function expireStaleInvitations(connOrDb = db) {
+    try {
+        await connOrDb.query(
+            `UPDATE project_invitations
+             SET status = 'Expired'
+             WHERE status = 'Pending'
+               AND expires_at IS NOT NULL
+               AND expires_at <= NOW()`
+        );
+    } catch (_) {
+        // Abaikan jika kolom belum siap
+    }
+}
+
 async function assertPmOwnsProject(user, projectId) {
     const [projRows] = await db.query(
         'SELECT id, nama_proyek, lokasi FROM proyek WHERE id = ? LIMIT 1',
@@ -104,49 +110,197 @@ async function assertPmOwnsProject(user, projectId) {
     }
 
     if (isSuperAdminRole(user?.role)) {
-        return projRows[0];
+        return { project: projRows[0], inviterProjectRole: 'SuperAdmin' };
     }
 
-    const effectiveRole = user?.role_di_proyek || user?.posisi || '';
-    if (isPmRole(effectiveRole)) {
-        const [pmRows] = await db.query(
+    const [pmRows] = await db.query(
+        `SELECT id, role_code FROM project_members
+         WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
+        [Number(projectId), user.id]
+    );
+    const [legacyRows] = await db.query(
+        `SELECT id, role_proyek AS role_code FROM proyek_anggota
+         WHERE proyek_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?))
+           AND status IN ('active', 'accepted') LIMIT 1`,
+        [Number(projectId), user.id, user.email || '']
+    );
+
+    const membership = pmRows?.[0] || legacyRows?.[0] || null;
+    if (!membership) {
+        const err = new Error('Anda tidak terdaftar sebagai anggota aktif pada proyek ini.');
+        err.status = 403;
+        throw err;
+    }
+
+    const roleInProject = membership.role_code || user?.posisi || '';
+    if (!isPmRole(roleInProject)) {
+        const err = new Error('Hanya Project Manager proyek terkait yang berwenang mengelola undangan.');
+        err.status = 403;
+        throw err;
+    }
+
+    return { project: projRows[0], inviterProjectRole: roleInProject };
+}
+
+function assertRoleWithinInviterAuthority(inviterUser, inviterProjectRole, targetRoleCode) {
+    const targetNorm = normalizePosisi(targetRoleCode) || normalizeRole(targetRoleCode);
+    if (targetNorm === 'super_admin' || targetNorm === 'superadmin') {
+        const err = new Error('Tidak diperbolehkan mengundang pengguna dengan role super_admin.');
+        err.status = 403;
+        throw err;
+    }
+
+    if (isSuperAdminRole(inviterUser?.role)) {
+        return;
+    }
+
+    // Pengundang non-PM tidak boleh memberi role Project Manager
+    if (!isPmRole(inviterProjectRole) && isPmRole(targetRoleCode)) {
+        const err = new Error('Anda tidak memiliki kewenangan memberikan role Project Manager.');
+        err.status = 403;
+        throw err;
+    }
+}
+
+async function createInvitationNotification(connOrDb, {
+    userId,
+    invitationId,
+    project,
+    inviterName,
+    roleCode,
+    expiresAt,
+}) {
+    if (!userId) return;
+    try {
+        await connOrDb.query(
+            `INSERT INTO notifications
+              (user_id, type, title, message, entity_type, entity_id, project_id, payload, is_read)
+             VALUES (?, 'project_invitation', ?, ?, 'project_invitations', ?, ?, ?, 0)`,
+            [
+                userId,
+                `Undangan Proyek: ${project.nama_proyek}`,
+                `${inviterName || 'Project Manager'} mengundang Anda bergabung ke proyek ${project.nama_proyek} sebagai ${roleCode}.`,
+                String(invitationId),
+                project.id,
+                JSON.stringify({
+                    invitation_id: invitationId,
+                    project_id: project.id,
+                    nama_proyek: project.nama_proyek,
+                    lokasi: project.lokasi || '-',
+                    inviter_nama: inviterName || 'Project Manager',
+                    role_code: roleCode,
+                    expires_at: expiresAt,
+                }),
+            ]
+        );
+    } catch (err) {
+        console.warn('[NOTIFICATION INSERT WARN]:', err.message);
+    }
+}
+
+async function sendDirectInvitationEmail({ invitedEmail, project, inviterName, finalRole, token }) {
+    const transporter = createMailTransporter();
+    if (!transporter) {
+        return {
+            emailSent: false,
+            emailError: 'Konfigurasi SMTP belum lengkap di environment.',
+        };
+    }
+
+    const appUrl = String(process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const registerUrl = `${appUrl}/register?token=${encodeURIComponent(token)}&email=${encodeURIComponent(invitedEmail)}`;
+    const loginUrl = `${appUrl}/login?invite_token=${encodeURIComponent(token)}`;
+
+    const info = await transporter.sendMail({
+        from: `"SIMPRO" <${process.env.SMTP_USER.trim()}>`,
+        to: invitedEmail,
+        subject: `Undangan Bergabung Proyek SIMPRO: ${project.nama_proyek}`,
+        html: `
+      <div style="font-family: Arial, sans-serif; line-height: 1.7; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px;">
+        <h2 style="color: #0f172a; margin-bottom: 16px;">Undangan Bergabung ke Proyek SIMPRO</h2>
+        <p>Halo,</p>
+        <p>
+          <strong>${inviterName || 'Project Manager'}</strong> mengundang Anda untuk bergabung ke tim proyek pada
+          <strong>SIMPRO (Sistem Informasi Monitoring Proyek)</strong>:
+        </p>
+        <div style="background-color: #f8fafc; padding: 16px 20px; border-radius: 8px; border: 1px solid #e2e8f0; margin: 20px 0;">
+          <p style="margin: 6px 0;"><strong>Nama Proyek:</strong> ${project.nama_proyek}</p>
+          <p style="margin: 6px 0;"><strong>Lokasi:</strong> ${project.lokasi || '-'}</p>
+          <p style="margin: 6px 0;"><strong>Project Manager Pengundang:</strong> ${inviterName || '-'}</p>
+          <p style="margin: 6px 0;"><strong>Role Ditawarkan:</strong> ${finalRole}</p>
+          <p style="margin: 6px 0;"><strong>Status Undangan:</strong> Pending (daftar/login menggunakan email ${invitedEmail})</p>
+        </div>
+        <p>Silakan buka aplikasi SIMPRO untuk menerima atau menolak undangan ini:</p>
+        <p style="margin: 22px 0;">
+          <a href="${loginUrl}"
+             style="display: inline-block; padding: 11px 20px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; margin-right: 10px;">
+            Buka Aplikasi SIMPRO (Login)
+          </a>
+          <a href="${registerUrl}"
+             style="display: inline-block; padding: 11px 20px; background-color: #0f172a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">
+            Daftar Akun Baru
+          </a>
+        </p>
+        <p style="font-size: 13px; color: #475569;">
+          Undangan berlaku selama 7 hari dan hanya berlaku untuk alamat email <strong>${invitedEmail}</strong>.
+        </p>
+        <p style="margin-top: 24px;">Hormat kami,<br><strong>Tim SIMPRO</strong></p>
+      </div>
+    `,
+    });
+
+    return { emailSent: true, messageId: info.messageId };
+}
+
+async function checkInviteEmailStatus(projectId, rawEmail) {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!email || !emailRegex.test(email)) {
+        const err = new Error('Format email tidak valid.');
+        err.status = 400;
+        throw err;
+    }
+
+    await expireStaleInvitations(db);
+
+    const [userRows] = await db.query(
+        'SELECT id, nama, email, posisi, is_active FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+        [email]
+    );
+    const existingUser = userRows?.[0] || null;
+
+    let alreadyMember = false;
+    if (existingUser) {
+        const [memberRows] = await db.query(
             `SELECT id, role_code FROM project_members
-       WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
-            [Number(projectId), user.id]
+             WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
+            [Number(projectId), existingUser.id]
         );
-        const [legacyRows] = await db.query(
-            `SELECT id FROM proyek_anggota
-       WHERE proyek_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?))
-         AND status IN ('active', 'accepted') LIMIT 1`,
-            [Number(projectId), user.id, user.email || '']
-        );
-        const [anyMembers] = await db.query(
-            'SELECT COUNT(*) AS cnt FROM project_members WHERE project_id = ?',
-            [Number(projectId)]
-        );
-
-        const hasMembership = pmRows.length > 0 || legacyRows.length > 0;
-        const hasPmRoleInProject =
-            pmRows.length === 0 || isPmRole(pmRows[0]?.role_code || effectiveRole);
-
-        if (!hasPmRoleInProject) {
-            const err = new Error('Anda tidak memiliki kewenangan PM pada proyek ini.');
-            err.status = 403;
-            throw err;
-        }
-
-        if (!hasMembership && Number(anyMembers[0]?.cnt || 0) > 0) {
-            const err = new Error('Anda tidak memiliki kewenangan pada proyek ini.');
-            err.status = 403;
-            throw err;
-        }
-
-        return projRows[0];
+        alreadyMember = memberRows.length > 0;
     }
 
-    const err = new Error('Hanya Project Manager yang dapat mengajukan permintaan undangan proyek.');
-    err.status = 403;
-    throw err;
+    const [pendingRows] = await db.query(
+        `SELECT id, status, requested_role_code, expires_at
+         FROM project_invitations
+         WHERE project_id = ? AND LOWER(invited_email) = LOWER(?) AND status = 'Pending'
+         LIMIT 1`,
+        [Number(projectId), email]
+    );
+
+    return {
+        email,
+        user_exists: Boolean(existingUser),
+        existing_user: existingUser
+            ? {
+                  id: existingUser.id,
+                  nama: existingUser.nama,
+                  email: existingUser.email,
+                  is_active: Number(existingUser.is_active) !== 0,
+              }
+            : null,
+        already_member: alreadyMember,
+        pending_invitation: pendingRows?.[0] || null,
+    };
 }
 
 async function createInvitationRequest({ user, projectId, invitedEmail, requestedRole, ipAddress }) {
@@ -160,6 +314,12 @@ async function createInvitationRequest({ user, projectId, invitedEmail, requeste
         throw err;
     }
 
+    if (email === String(user?.email || '').trim().toLowerCase()) {
+        const err = new Error('Anda tidak dapat mengundang email Anda sendiri.');
+        err.status = 400;
+        throw err;
+    }
+
     const allowedSet = new Set(allowedList.map((r) => normalizeRole(r)));
     if (!roleCode || !allowedSet.has(normalizeRole(roleCode))) {
         const err = new Error('Role yang diminta tidak valid atau sudah dinonaktifkan.');
@@ -167,78 +327,150 @@ async function createInvitationRequest({ user, projectId, invitedEmail, requeste
         throw err;
     }
 
-    const project = await assertPmOwnsProject(user, projectId);
+    await expireStaleInvitations(db);
 
-    const [dupRows] = await db.query(
-        `SELECT id, status FROM project_invitations
-     WHERE project_id = ? AND LOWER(invited_email) = LOWER(?)
-       AND status IN ('pending_approval', 'approved', 'active')
-     LIMIT 1`,
-        [Number(projectId), email]
-    );
+    const { project, inviterProjectRole } = await assertPmOwnsProject(user, projectId);
+    assertRoleWithinInviterAuthority(user, inviterProjectRole, roleCode);
 
-    if (dupRows.length > 0) {
-        const err = new Error(
-            `Sudah terdapat undangan berstatus "${dupRows[0].status}" untuk ${email} pada proyek ini.`
-        );
+    const emailCheck = await checkInviteEmailStatus(projectId, email);
+    if (emailCheck.already_member) {
+        const err = new Error(`Pengguna ${email} sudah menjadi anggota aktif pada proyek ini.`);
+        err.status = 409;
+        throw err;
+    }
+    if (emailCheck.pending_invitation) {
+        const err = new Error(`Sudah terdapat undangan berstatus "Pending" untuk ${email} pada proyek ini.`);
         err.status = 409;
         throw err;
     }
 
+    const inviteToken = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const invitedUserId = emailCheck.existing_user?.id || null;
+
     const [result] = await db.query(
         `INSERT INTO project_invitations
-      (project_id, invited_email, requested_role_code, invited_by, status)
-     VALUES (?, ?, ?, ?, 'pending_approval')`,
-        [Number(projectId), email, roleCode, user.id]
+          (project_id, invited_email, invited_user_id, requested_role_code, approved_role_code,
+           invited_by, invite_token, expires_at, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
+        [
+            Number(projectId),
+            email,
+            invitedUserId,
+            roleCode,
+            roleCode,
+            user.id,
+            inviteToken,
+            expiresAt,
+        ]
     );
+
+    const invitationId = result.insertId;
+
+    if (invitedUserId) {
+        await createInvitationNotification(db, {
+            userId: invitedUserId,
+            invitationId,
+            project,
+            inviterName: user.nama,
+            roleCode,
+            expiresAt,
+        });
+    }
+
+    let emailResult = { emailSent: false, emailError: null };
+    try {
+        emailResult = await sendDirectInvitationEmail({
+            invitedEmail: email,
+            project,
+            inviterName: user.nama,
+            finalRole: roleCode,
+            token: inviteToken,
+        });
+    } catch (mailErr) {
+        emailResult = { emailSent: false, emailError: mailErr.message };
+        console.error('[INVITATION EMAIL ERROR]:', mailErr);
+    }
 
     await logActivity(db, {
         actorUserId: user.id,
-        actorRole: user.role || user.posisi,
-        action: 'INVITATION_REQUEST_CREATED',
+        actorRole: inviterProjectRole || user.role || user.posisi,
+        action: 'INVITATION_SENT',
         entityType: 'project_invitations',
-        entityId: result.insertId,
+        entityId: invitationId,
         projectId: Number(projectId),
-        details: { invited_email: email, requested_role_code: roleCode },
+        details: {
+            invited_email: email,
+            role_code: roleCode,
+            user_exists: emailCheck.user_exists,
+            email_sent: emailResult.emailSent,
+        },
         ipAddress,
     });
 
     return {
-        id: result.insertId,
+        id: invitationId,
         project_id: Number(projectId),
         nama_proyek: project.nama_proyek,
         invited_email: email,
+        user_exists: emailCheck.user_exists,
         requested_role_code: roleCode,
+        approved_role_code: roleCode,
         invited_by: user.id,
-        status: 'pending_approval',
-        message: 'Permintaan undangan dikirim ke SuperAdmin untuk persetujuan.',
+        status: 'Pending',
+        expires_at: expiresAt,
+        emailSent: emailResult.emailSent,
+        ...(emailResult.emailError ? { emailError: emailResult.emailError } : {}),
+        message: emailCheck.user_exists
+            ? `Undangan berstatus Pending dikirim via notifikasi aplikasi${emailResult.emailSent ? ' dan email' : ''}.`
+            : `Undangan berstatus Pending disimpan${emailResult.emailSent ? ' dan dikirim ke email penerima' : ''}. Pengguna akan otomatis menerima undangan setelah mendaftar dengan email ini.`,
     };
 }
 
 async function listInvitationsForPm(user, projectId = null) {
-    const params = [user.id];
-    let filterProject = '';
+    await expireStaleInvitations(db);
+
+    const conditions = [];
+    const params = [];
+
     if (projectId) {
-        filterProject = ' AND pi.project_id = ?';
+        if (!isSuperAdminRole(user?.role)) {
+            await assertPmOwnsProject(user, projectId);
+        }
+        conditions.push('pi.project_id = ?');
         params.push(Number(projectId));
+    } else if (!isSuperAdminRole(user?.role)) {
+        conditions.push('pi.invited_by = ?');
+        params.push(user.id);
     }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const [rows] = await db.query(
         `SELECT pi.*, p.nama_proyek, p.lokasi,
-            inv.nama AS invited_by_nama, inv.email AS invited_by_email,
-            rev.nama AS reviewed_by_nama
-     FROM project_invitations pi
-     INNER JOIN proyek p ON p.id = pi.project_id
-     LEFT JOIN users inv ON inv.id = pi.invited_by
-     LEFT JOIN users rev ON rev.id = pi.reviewed_by
-     WHERE pi.invited_by = ? ${filterProject}
-     ORDER BY pi.created_at DESC, pi.id DESC`,
+                inv.nama AS invited_by_nama, inv.email AS invited_by_email,
+                rec.id AS registered_user_id, rec.nama AS invited_user_nama
+         FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         LEFT JOIN users inv ON inv.id = pi.invited_by
+         LEFT JOIN users rec ON LOWER(rec.email) = LOWER(pi.invited_email)
+         ${whereSql}
+         ORDER BY
+           CASE WHEN pi.status = 'Pending' THEN 0 ELSE 1 END,
+           pi.created_at DESC,
+           pi.id DESC`,
         params
     );
-    return rows;
+
+    return rows.map((r) => ({
+        ...r,
+        user_registered: Boolean(r.registered_user_id),
+    }));
 }
 
 async function listAllInvitationsForSuperAdmin(statusFilter = '') {
+    await expireStaleInvitations(db);
+
     const params = [];
     let whereSql = '';
     if (statusFilter) {
@@ -248,211 +480,453 @@ async function listAllInvitationsForSuperAdmin(statusFilter = '') {
 
     const [rows] = await db.query(
         `SELECT pi.*, p.nama_proyek, p.lokasi,
-            inv.nama AS invited_by_nama, inv.email AS invited_by_email,
-            rev.nama AS reviewed_by_nama
-     FROM project_invitations pi
-     INNER JOIN proyek p ON p.id = pi.project_id
-     LEFT JOIN users inv ON inv.id = pi.invited_by
-     LEFT JOIN users rev ON rev.id = pi.reviewed_by
-     ${whereSql}
-     ORDER BY
-       CASE WHEN pi.status = 'pending_approval' THEN 0 ELSE 1 END,
-       pi.created_at DESC,
-       pi.id DESC`,
+                inv.nama AS invited_by_nama, inv.email AS invited_by_email,
+                rec.nama AS invited_user_nama
+         FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         LEFT JOIN users inv ON inv.id = pi.invited_by
+         LEFT JOIN users rec ON LOWER(rec.email) = LOWER(pi.invited_email)
+         ${whereSql}
+         ORDER BY
+           CASE WHEN pi.status = 'Pending' THEN 0 ELSE 1 END,
+           pi.created_at DESC,
+           pi.id DESC`,
         params
     );
     return rows;
 }
 
-async function sendApprovedInvitationEmail({ invitation, project, inviterName, finalRole, token }) {
-    const transporter = createMailTransporter();
-    if (!transporter) {
-        return {
-            emailSent: false,
-            emailError: 'Konfigurasi SMTP belum lengkap di environment.',
-        };
-    }
-
-    const appUrl = String(process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
-    const registerUrl = `${appUrl}/register?token=${encodeURIComponent(token)}&email=${encodeURIComponent(
-        invitation.invited_email
-    )}`;
-    const loginUrl = `${appUrl}/login?invite_token=${encodeURIComponent(token)}`;
-
-    const info = await transporter.sendMail({
-        from: `"SIMPRO" <${process.env.SMTP_USER.trim()}>`,
-        to: invitation.invited_email,
-        subject: `Undangan Proyek Disetujui: ${project.nama_proyek}`,
-        html: `
-      <div style="font-family: Arial, sans-serif; line-height: 1.7; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px;">
-        <h2 style="color: #0f172a; margin-bottom: 16px;">Undangan Bergabung ke Proyek SIMPRO</h2>
-        <p>Yth. Bapak/Ibu,</p>
-        <p>
-          Permintaan undangan dari <strong>${inviterName || 'Project Manager'}</strong> untuk Anda bergabung
-          ke proyek pada <strong>SIMPRO (Sistem Informasi Monitoring Proyek)</strong> telah disetujui.
-        </p>
-        <div style="background-color: #f8fafc; padding: 16px 20px; border-radius: 8px; border: 1px solid #e2e8f0; margin: 20px 0;">
-          <p style="margin: 6px 0;"><strong>Nama Proyek:</strong> ${project.nama_proyek}</p>
-          <p style="margin: 6px 0;"><strong>Project Manager Pengundang:</strong> ${inviterName || '-'}</p>
-          <p style="margin: 6px 0;"><strong>Role Ditetapkan:</strong> ${finalRole}</p>
-          <p style="margin: 6px 0;"><strong>Email Undangan:</strong> ${invitation.invited_email}</p>
-        </div>
-        <p>Silakan lanjutkan melalui tautan berikut menggunakan email <strong>${invitation.invited_email}</strong>:</p>
-        <p style="margin: 22px 0;">
-          <a href="${registerUrl}"
-             style="display: inline-block; padding: 11px 20px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; margin-right: 10px;">
-            Registrasi Akun
-          </a>
-          <a href="${loginUrl}"
-             style="display: inline-block; padding: 11px 20px; background-color: #0f172a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">
-            Login Akun Terdaftar
-          </a>
-        </p>
-        <p style="font-size: 13px; color: #475569;">
-          Tautan undangan berlaku selama 7 hari dan hanya dapat digunakan satu kali.
-        </p>
-        <p style="margin-top: 24px;">Hormat kami,<br><strong>Tim SIMPRO</strong></p>
-      </div>
-    `,
-    });
-
-    return { emailSent: true, messageId: info.messageId };
-}
-
-async function reviewInvitation({
-    superAdminUser,
-    invitationId,
-    decision,
-    approvedRoleCode,
-    rejectionReason,
-    ipAddress,
-}) {
-    const normalizedDecision = String(decision || '').trim().toLowerCase();
-    if (!['approve', 'reject'].includes(normalizedDecision)) {
-        const err = new Error('Keputusan harus berupa "approve" atau "reject".');
-        err.status = 400;
-        throw err;
-    }
+async function listPendingInvitationsForUser(user) {
+    if (!user?.id && !user?.email) return [];
+    await expireStaleInvitations(db);
 
     const [rows] = await db.query(
-        `SELECT pi.*, p.nama_proyek, p.lokasi, inv.nama AS inviter_nama
-     FROM project_invitations pi
-     INNER JOIN proyek p ON p.id = pi.project_id
-     LEFT JOIN users inv ON inv.id = pi.invited_by
-     WHERE pi.id = ? LIMIT 1`,
-        [Number(invitationId)]
+        `SELECT pi.id,
+                pi.project_id,
+                pi.invited_email,
+                COALESCE(pi.approved_role_code, pi.requested_role_code) AS role_code,
+                pi.status,
+                pi.expires_at,
+                pi.created_at,
+                p.nama_proyek,
+                p.lokasi,
+                p.status AS status_proyek,
+                inv.nama AS inviter_nama,
+                inv.email AS inviter_email
+         FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         LEFT JOIN users inv ON inv.id = pi.invited_by
+         WHERE (pi.invited_user_id = ? OR LOWER(pi.invited_email) = LOWER(?))
+           AND pi.status = 'Pending'
+         ORDER BY pi.created_at DESC, pi.id DESC`,
+        [user.id || 0, user.email || '']
     );
 
-    const invitation = rows?.[0];
-    if (!invitation) {
-        const err = new Error('Permintaan undangan tidak ditemukan.');
-        err.status = 404;
-        throw err;
+    return rows;
+}
+
+async function linkPendingInvitationsToNewUser(connOrDb, userRow) {
+    if (!userRow?.id || !userRow?.email) return [];
+    await expireStaleInvitations(connOrDb);
+
+    const [pendingRows] = await connOrDb.query(
+        `SELECT pi.id, pi.project_id,
+                COALESCE(pi.approved_role_code, pi.requested_role_code) AS role_code,
+                pi.expires_at, p.nama_proyek, p.lokasi, inv.nama AS inviter_nama
+         FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         LEFT JOIN users inv ON inv.id = pi.invited_by
+         WHERE LOWER(pi.invited_email) = LOWER(?)
+           AND pi.status = 'Pending'`,
+        [userRow.email]
+    );
+
+    if (pendingRows.length === 0) return [];
+
+    await connOrDb.query(
+        `UPDATE project_invitations
+         SET invited_user_id = ?
+         WHERE LOWER(invited_email) = LOWER(?)
+           AND status = 'Pending'
+           AND (invited_user_id IS NULL OR invited_user_id <> ?)`,
+        [userRow.id, userRow.email, userRow.id]
+    );
+
+    for (const inv of pendingRows) {
+        await createInvitationNotification(connOrDb, {
+            userId: userRow.id,
+            invitationId: inv.id,
+            project: {
+                id: inv.project_id,
+                nama_proyek: inv.nama_proyek,
+                lokasi: inv.lokasi,
+            },
+            inviterName: inv.inviter_nama,
+            roleCode: inv.role_code,
+            expiresAt: inv.expires_at,
+        });
     }
 
-    if (invitation.status !== 'pending_approval') {
-        const err = new Error(`Undangan sudah diproses dengan status "${invitation.status}".`);
-        err.status = 409;
-        throw err;
-    }
+    return pendingRows;
+}
 
-    if (normalizedDecision === 'reject') {
-        const reason = String(rejectionReason || '').trim() || null;
-        await db.query(
-            `UPDATE project_invitations
-       SET status = 'rejected',
-           reviewed_by = ?,
-           reviewed_at = NOW(),
-           rejection_reason = ?
-       WHERE id = ?`,
-            [superAdminUser.id, reason, invitation.id]
+async function acceptInvitationByUser({ user, invitationId, ipAddress }) {
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+
+        const [rows] = await conn.query(
+            `SELECT pi.*, p.nama_proyek
+             FROM project_invitations pi
+             INNER JOIN proyek p ON p.id = pi.project_id
+             WHERE pi.id = ?
+             FOR UPDATE`,
+            [Number(invitationId)]
         );
 
+        const inv = rows?.[0];
+        if (!inv) {
+            const err = new Error('Undangan tidak ditemukan.');
+            err.status = 404;
+            throw err;
+        }
+
+        if (String(inv.invited_email || '').toLowerCase() !== String(user.email || '').toLowerCase()) {
+            const err = new Error('Undangan ini ditujukan untuk email lain dan tidak sesuai dengan akun Anda.');
+            err.status = 403;
+            throw err;
+        }
+
+        if (inv.status !== 'Pending') {
+            const err = new Error(`Undangan tidak dapat diterima lagi (status saat ini: ${inv.status}).`);
+            err.status = 409;
+            throw err;
+        }
+
+        if (inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now()) {
+            await conn.query(
+                `UPDATE project_invitations SET status = 'Expired', invite_token = NULL WHERE id = ?`,
+                [inv.id]
+            );
+            await conn.commit();
+            const err = new Error('Undangan ini sudah kedaluwarsa (Expired). Minta Project Manager untuk mengirim ulang undangan.');
+            err.status = 410;
+            throw err;
+        }
+
+        const { canonicalRole: finalRole } = await resolveCanonicalRoleFromDb(
+            inv.approved_role_code || inv.requested_role_code
+        );
+
+        await conn.query(
+            `INSERT INTO project_members (project_id, user_id, role_code, status)
+             VALUES (?, ?, ?, 'active')
+             ON DUPLICATE KEY UPDATE
+               role_code = VALUES(role_code),
+               status = 'active'`,
+            [inv.project_id, user.id, finalRole]
+        );
+
+        try {
+            await conn.query(
+                `INSERT INTO proyek_anggota (proyek_id, user_id, email, role_proyek, status, invited_by)
+                 VALUES (?, ?, ?, ?, 'active', ?)
+                 ON DUPLICATE KEY UPDATE
+                   user_id = VALUES(user_id),
+                   role_proyek = VALUES(role_proyek),
+                   status = 'active'`,
+                [inv.project_id, user.id, inv.invited_email, finalRole, inv.invited_by]
+            );
+        } catch (_) {
+            // Abaikan bila tabel proyek_anggota tidak dipakai
+        }
+
+        const posisiCode = normalizePosisi(finalRole) || 'staff_proyek';
+        await conn.query(
+            `UPDATE users
+             SET posisi = COALESCE(NULLIF(posisi, ''), ?)
+             WHERE id = ? AND role = 'user'`,
+            [posisiCode, user.id]
+        );
+
+        await conn.query(
+            `UPDATE project_invitations
+             SET status = 'Accepted',
+                 invited_user_id = ?,
+                 accepted_at = NOW(),
+                 responded_at = NOW(),
+                 invite_token = NULL
+             WHERE id = ?`,
+            [user.id, inv.id]
+        );
+
+        await conn.query(
+            `UPDATE notifications
+             SET is_read = 1, read_at = NOW()
+             WHERE user_id = ? AND entity_type = 'project_invitations' AND entity_id = ?`,
+            [user.id, String(inv.id)]
+        ).catch(() => {});
+
+        await conn.commit();
+
         await logActivity(db, {
-            actorUserId: superAdminUser.id,
-            actorRole: superAdminUser.role,
-            action: 'INVITATION_REJECTED',
+            actorUserId: user.id,
+            actorRole: finalRole,
+            action: 'INVITATION_ACCEPTED',
             entityType: 'project_invitations',
-            entityId: invitation.id,
-            projectId: invitation.project_id,
-            details: { invited_email: invitation.invited_email, rejection_reason: reason },
+            entityId: inv.id,
+            projectId: inv.project_id,
+            details: {
+                invited_email: inv.invited_email,
+                role_code: finalRole,
+                nama_proyek: inv.nama_proyek,
+            },
             ipAddress,
         });
 
         return {
-            id: invitation.id,
-            status: 'rejected',
-            rejection_reason: reason,
-            message: 'Permintaan undangan telah ditolak.',
+            id: inv.id,
+            project_id: inv.project_id,
+            nama_proyek: inv.nama_proyek,
+            role_code: finalRole,
+            status: 'Accepted',
+            message: `Anda berhasil bergabung ke proyek "${inv.nama_proyek}" sebagai ${finalRole}.`,
         };
+    } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+    } finally {
+        conn.release();
     }
+}
 
-    const { canonicalRole: finalRole, allowedList } = await resolveCanonicalRoleFromDb(
-        approvedRoleCode || invitation.requested_role_code
+async function rejectInvitationByUser({ user, invitationId, reason = '', ipAddress }) {
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+
+        const [rows] = await conn.query(
+            `SELECT pi.*, p.nama_proyek
+             FROM project_invitations pi
+             INNER JOIN proyek p ON p.id = pi.project_id
+             WHERE pi.id = ?
+             FOR UPDATE`,
+            [Number(invitationId)]
+        );
+
+        const inv = rows?.[0];
+        if (!inv) {
+            const err = new Error('Undangan tidak ditemukan.');
+            err.status = 404;
+            throw err;
+        }
+
+        if (String(inv.invited_email || '').toLowerCase() !== String(user.email || '').toLowerCase()) {
+            const err = new Error('Undangan ini tidak sesuai dengan email akun Anda.');
+            err.status = 403;
+            throw err;
+        }
+
+        if (inv.status !== 'Pending') {
+            const err = new Error(`Undangan tidak dapat ditolak lagi (status saat ini: ${inv.status}).`);
+            err.status = 409;
+            throw err;
+        }
+
+        const cleanReason = String(reason || '').trim() || null;
+
+        await conn.query(
+            `UPDATE project_invitations
+             SET status = 'Rejected',
+                 invited_user_id = ?,
+                 responded_at = NOW(),
+                 rejection_reason = ?,
+                 invite_token = NULL
+             WHERE id = ?`,
+            [user.id, cleanReason, inv.id]
+        );
+
+        await conn.query(
+            `UPDATE notifications
+             SET is_read = 1, read_at = NOW()
+             WHERE user_id = ? AND entity_type = 'project_invitations' AND entity_id = ?`,
+            [user.id, String(inv.id)]
+        ).catch(() => {});
+
+        await conn.commit();
+
+        await logActivity(db, {
+            actorUserId: user.id,
+            actorRole: user.role || user.posisi || 'user',
+            action: 'INVITATION_REJECTED',
+            entityType: 'project_invitations',
+            entityId: inv.id,
+            projectId: inv.project_id,
+            details: {
+                invited_email: inv.invited_email,
+                rejection_reason: cleanReason,
+            },
+            ipAddress,
+        });
+
+        return {
+            id: inv.id,
+            project_id: inv.project_id,
+            status: 'Rejected',
+            message: `Undangan bergabung ke proyek "${inv.nama_proyek}" telah ditolak.`,
+        };
+    } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+    } finally {
+        conn.release();
+    }
+}
+
+async function cancelInvitationByPm({ user, projectId, invitationId, ipAddress }) {
+    await assertPmOwnsProject(user, projectId);
+
+    const [rows] = await db.query(
+        'SELECT * FROM project_invitations WHERE id = ? AND project_id = ? LIMIT 1',
+        [Number(invitationId), Number(projectId)]
     );
-    const allowedSet = new Set(allowedList.map((r) => normalizeRole(r)));
-    if (!finalRole || !allowedSet.has(normalizeRole(finalRole))) {
-        const err = new Error('Role final yang ditetapkan tidak valid atau sudah dinonaktifkan.');
-        err.status = 400;
+    const inv = rows?.[0];
+    if (!inv) {
+        const err = new Error('Undangan tidak ditemukan pada proyek ini.');
+        err.status = 404;
         throw err;
     }
 
-    const inviteToken = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    if (inv.status !== 'Pending') {
+        const err = new Error(`Hanya undangan berstatus Pending yang dapat dibatalkan (status saat ini: ${inv.status}).`);
+        err.status = 409;
+        throw err;
+    }
 
     await db.query(
         `UPDATE project_invitations
-     SET status = 'approved',
-         approved_role_code = ?,
-         reviewed_by = ?,
-         reviewed_at = NOW(),
-         invite_token = ?,
-         expires_at = ?,
-         rejection_reason = NULL
-     WHERE id = ?`,
-        [finalRole, superAdminUser.id, inviteToken, expiresAt, invitation.id]
+         SET status = 'Cancelled',
+             cancelled_at = NOW(),
+             invite_token = NULL
+         WHERE id = ?`,
+        [inv.id]
     );
 
-    let emailResult = { emailSent: false, emailError: null };
-    try {
-        emailResult = await sendApprovedInvitationEmail({
-            invitation,
-            project: { nama_proyek: invitation.nama_proyek, lokasi: invitation.lokasi },
-            inviterName: invitation.inviter_nama,
-            finalRole,
-            token: inviteToken,
-        });
-    } catch (mailErr) {
-        emailResult = { emailSent: false, emailError: mailErr.message };
-        console.error('[INVITATION EMAIL ERROR]:', mailErr);
+    if (inv.invited_user_id) {
+        await db.query(
+            `UPDATE notifications
+             SET is_read = 1, read_at = NOW()
+             WHERE user_id = ? AND entity_type = 'project_invitations' AND entity_id = ?`,
+            [inv.invited_user_id, String(inv.id)]
+        ).catch(() => {});
     }
 
     await logActivity(db, {
-        actorUserId: superAdminUser.id,
-        actorRole: superAdminUser.role,
-        action: 'INVITATION_APPROVED',
+        actorUserId: user.id,
+        actorRole: user.role || user.posisi,
+        action: 'INVITATION_CANCELLED',
         entityType: 'project_invitations',
-        entityId: invitation.id,
-        projectId: invitation.project_id,
+        entityId: inv.id,
+        projectId: Number(projectId),
+        details: { invited_email: inv.invited_email },
+        ipAddress,
+    });
+
+    return {
+        id: inv.id,
+        status: 'Cancelled',
+        message: `Undangan untuk ${inv.invited_email} berhasil dibatalkan.`,
+    };
+}
+
+async function resendInvitationByPm({ user, projectId, invitationId, ipAddress }) {
+    const { project } = await assertPmOwnsProject(user, projectId);
+
+    const [rows] = await db.query(
+        'SELECT * FROM project_invitations WHERE id = ? AND project_id = ? LIMIT 1',
+        [Number(invitationId), Number(projectId)]
+    );
+    const inv = rows?.[0];
+    if (!inv) {
+        const err = new Error('Undangan tidak ditemukan pada proyek ini.');
+        err.status = 404;
+        throw err;
+    }
+
+    if (!['Pending', 'Expired'].includes(inv.status)) {
+        const err = new Error(`Undangan berstatus "${inv.status}" tidak dapat dikirim ulang.`);
+        err.status = 409;
+        throw err;
+    }
+
+    const newToken = crypto.randomBytes(32).toString('hex');
+    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const roleCode = inv.approved_role_code || inv.requested_role_code;
+
+    const [userRows] = await db.query(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+        [inv.invited_email]
+    );
+    const invitedUserId = userRows?.[0]?.id || inv.invited_user_id || null;
+
+    await db.query(
+        `UPDATE project_invitations
+         SET status = 'Pending',
+             invited_user_id = ?,
+             invite_token = ?,
+             expires_at = ?,
+             resent_at = NOW(),
+             resent_count = COALESCE(resent_count, 0) + 1
+         WHERE id = ?`,
+        [invitedUserId, newToken, newExpiresAt, inv.id]
+    );
+
+    if (invitedUserId) {
+        await createInvitationNotification(db, {
+            userId: invitedUserId,
+            invitationId: inv.id,
+            project,
+            inviterName: user.nama,
+            roleCode,
+            expiresAt: newExpiresAt,
+        });
+    }
+
+    let emailResult = { emailSent: false, emailError: null };
+    try {
+        emailResult = await sendDirectInvitationEmail({
+            invitedEmail: inv.invited_email,
+            project,
+            inviterName: user.nama,
+            finalRole: roleCode,
+            token: newToken,
+        });
+    } catch (mailErr) {
+        emailResult = { emailSent: false, emailError: mailErr.message };
+    }
+
+    await logActivity(db, {
+        actorUserId: user.id,
+        actorRole: user.role || user.posisi,
+        action: 'INVITATION_RESENT',
+        entityType: 'project_invitations',
+        entityId: inv.id,
+        projectId: Number(projectId),
         details: {
-            invited_email: invitation.invited_email,
-            requested_role_code: invitation.requested_role_code,
-            approved_role_code: finalRole,
-            emailSent: emailResult.emailSent,
+            invited_email: inv.invited_email,
+            role_code: roleCode,
+            email_sent: emailResult.emailSent,
         },
         ipAddress,
     });
 
     return {
-        id: invitation.id,
-        status: 'approved',
-        approved_role_code: finalRole,
-        expires_at: expiresAt,
+        id: inv.id,
+        status: 'Pending',
+        expires_at: newExpiresAt,
         emailSent: emailResult.emailSent,
         ...(emailResult.emailError ? { emailError: emailResult.emailError } : {}),
-        message: emailResult.emailSent
-            ? 'Undangan disetujui dan email undangan telah dikirim.'
-            : 'Undangan disetujui.',
+        message: `Undangan untuk ${inv.invited_email} berhasil dikirim ulang.`,
     };
 }
 
@@ -464,42 +938,45 @@ async function validateInvitationToken(token, email = '') {
         throw err;
     }
 
+    await expireStaleInvitations(db);
+
     const [rows] = await db.query(
         `SELECT pi.*, p.nama_proyek, p.lokasi, inv.nama AS inviter_nama
-     FROM project_invitations pi
-     INNER JOIN proyek p ON p.id = pi.project_id
-     LEFT JOIN users inv ON inv.id = pi.invited_by
-     WHERE pi.invite_token = ? LIMIT 1`,
+         FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         LEFT JOIN users inv ON inv.id = pi.invited_by
+         WHERE pi.invite_token = ? LIMIT 1`,
         [cleanToken]
     );
 
     const inv = rows?.[0];
     if (!inv) {
-        const err = new Error('Token undangan tidak valid.');
+        const err = new Error('Token undangan tidak valid atau sudah digunakan.');
         err.status = 404;
         throw err;
     }
 
-    if (inv.status === 'active') {
-        const err = new Error('Undangan ini sudah digunakan dan berstatus aktif.');
+    if (inv.status === 'Accepted') {
+        const err = new Error('Undangan ini sudah diterima sebelumnya.');
         err.status = 409;
         throw err;
     }
 
-    if (inv.status !== 'approved') {
-        const err = new Error(`Undangan belum disetujui atau tidak aktif (status: ${inv.status}).`);
-        err.status = 400;
+    if (inv.status === 'Cancelled' || inv.status === 'Rejected') {
+        const err = new Error(`Undangan ini berstatus ${inv.status} dan tidak lagi berlaku.`);
+        err.status = 409;
         throw err;
     }
 
-    if (inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now()) {
+    if (inv.status === 'Expired' || (inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now())) {
+        await db.query(`UPDATE project_invitations SET status = 'Expired' WHERE id = ?`, [inv.id]);
         const err = new Error('Token undangan sudah kedaluwarsa.');
         err.status = 410;
         throw err;
     }
 
     if (email && String(email).trim().toLowerCase() !== String(inv.invited_email).toLowerCase()) {
-        const err = new Error('Email registrasi tidak sesuai dengan email undangan yang disetujui.');
+        const err = new Error('Email akun tidak sesuai dengan email undangan.');
         err.status = 400;
         throw err;
     }
@@ -507,6 +984,7 @@ async function validateInvitationToken(token, email = '') {
     const { canonicalRole: finalRole } = await resolveCanonicalRoleFromDb(
         inv.approved_role_code || inv.requested_role_code
     );
+
     return {
         invitation: inv,
         finalRole,
@@ -515,56 +993,50 @@ async function validateInvitationToken(token, email = '') {
     };
 }
 
-async function activateInvitationForUser(conn, invitation, userId, finalRole) {
-    const [freshRows] = await conn.query(
-        'SELECT id, status FROM project_invitations WHERE id = ? FOR UPDATE',
-        [invitation.id]
+// Kompatibilitas bagi endpoint SuperAdmin bila membatalkan undangan
+async function reviewInvitation({ superAdminUser, invitationId, decision, rejectionReason, ipAddress }) {
+    const normalizedDecision = String(decision || '').trim().toLowerCase();
+    const [rows] = await db.query(
+        `SELECT pi.*, p.nama_proyek FROM project_invitations pi
+         INNER JOIN proyek p ON p.id = pi.project_id
+         WHERE pi.id = ? LIMIT 1`,
+        [Number(invitationId)]
     );
-    if (!freshRows.length || freshRows[0].status !== 'approved') {
-        const err = new Error('Undangan tidak lagi tersedia untuk diaktifkan.');
-        err.status = 409;
+    const inv = rows?.[0];
+    if (!inv) {
+        const err = new Error('Undangan tidak ditemukan.');
+        err.status = 404;
         throw err;
     }
 
-    const { canonicalRole: normalizedFinalRole } = await resolveCanonicalRoleFromDb(finalRole);
-
-    await conn.query(
-        `INSERT INTO project_members (project_id, user_id, role_code, status)
-     VALUES (?, ?, ?, 'active')
-     ON DUPLICATE KEY UPDATE
-       role_code = VALUES(role_code),
-       status = 'active'`,
-        [invitation.project_id, userId, normalizedFinalRole]
-    );
-
-    try {
-        await conn.query(
-            `INSERT INTO proyek_anggota (proyek_id, user_id, email, role_proyek, status, invited_by)
-       VALUES (?, ?, ?, ?, 'active', ?)
-       ON DUPLICATE KEY UPDATE
-         user_id = VALUES(user_id),
-         role_proyek = VALUES(role_proyek),
-         status = 'active'`,
-            [
-                invitation.project_id,
-                userId,
-                invitation.invited_email,
-                normalizedFinalRole,
-                invitation.invited_by,
-            ]
+    if (normalizedDecision === 'cancel' || normalizedDecision === 'reject') {
+        await db.query(
+            `UPDATE project_invitations
+             SET status = 'Cancelled',
+                 reviewed_by = ?,
+                 reviewed_at = NOW(),
+                 cancelled_at = NOW(),
+                 rejection_reason = ?,
+                 invite_token = NULL
+             WHERE id = ?`,
+            [superAdminUser.id, String(rejectionReason || '').trim() || null, inv.id]
         );
-    } catch (_) {
-        // Abaikan bila tabel proyek_anggota tidak dipakai
+        await logActivity(db, {
+            actorUserId: superAdminUser.id,
+            actorRole: superAdminUser.role,
+            action: 'INVITATION_CANCELLED_BY_ADMIN',
+            entityType: 'project_invitations',
+            entityId: inv.id,
+            projectId: inv.project_id,
+            details: { invited_email: inv.invited_email },
+            ipAddress,
+        });
+        return { id: inv.id, status: 'Cancelled', message: 'Undangan telah dibatalkan.' };
     }
 
-    await conn.query(
-        `UPDATE project_invitations
-     SET status = 'active',
-         accepted_at = NOW(),
-         invite_token = NULL
-     WHERE id = ?`,
-        [invitation.id]
-    );
+    const err = new Error('Persetujuan penerimaan undangan dilakukan langsung oleh pengguna penerima.');
+    err.status = 400;
+    throw err;
 }
 
 module.exports = {
@@ -572,11 +1044,19 @@ module.exports = {
     getActiveProjectRoles,
     resolveCanonicalRole,
     resolveCanonicalRoleFromDb,
+    expireStaleInvitations,
+    checkInviteEmailStatus,
     createInvitationRequest,
     listInvitationsForPm,
     listAllInvitationsForSuperAdmin,
-    reviewInvitation,
+    listPendingInvitationsForUser,
+    linkPendingInvitationsToNewUser,
+    acceptInvitationByUser,
+    rejectInvitationByUser,
+    cancelInvitationByPm,
+    resendInvitationByPm,
     validateInvitationToken,
-    activateInvitationForUser,
+    reviewInvitation,
     logActivity,
+    isSystemProtectedRole,
 };

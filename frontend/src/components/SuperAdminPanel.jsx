@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Check,
     Edit3,
     Menu,
     Plus,
@@ -9,7 +8,6 @@ import {
     Save,
     Shield,
     Trash2,
-    X,
     Search,
     Users,
     Building2,
@@ -18,6 +16,9 @@ import {
     CheckSquare,
     Square,
     Globe,
+    Lock,
+    Ban,
+    UserPlus,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -34,22 +35,28 @@ import {
     Tooltip,
     Legend,
 } from 'recharts';
-import SuperAdminSidebar from './SuperAdminSidebar';
+import AppSidebar from './AppSidebar';
 import apiClient, { logoutRequest } from '../api/axiosClient';
-
-const FALLBACK_ROLES = [
-    'Project Manager',
-    'Admin Proyek',
-    'QS (Quantity Surveyor)',
-    'Logistik',
-    'Staff Proyek',
-];
+import {
+    formatDateId,
+    formatDateTimeId,
+    formatNumberId,
+    getInvitationStatusMeta,
+    getActivityActionMeta,
+    parseActivityDetailsToItems,
+} from '../utils/formatters';
+import {
+    OFFICIAL_POSISI_LIST,
+    POSISI_LABELS,
+    normalizeSystemRole,
+    normalizePosisiKey,
+} from '../utils/roleRouting';
 
 const PIE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899'];
 
 const TAB_LABELS = {
     overview: 'Dashboard Overview & System Analytics',
-    invitations: 'Permintaan Undangan Anggota',
+    invitations: 'Monitoring Undangan Proyek',
     users: 'User Management',
     roles: 'Role Management',
     permissions: 'Permission Management',
@@ -97,18 +104,26 @@ export default function SuperAdminPanel({ currentUser }) {
     const [userRoleFilter, setUserRoleFilter] = useState('ALL');
     const [mosProjectFilter, setMosProjectFilter] = useState('ALL');
 
-    // Invitation review state
-    const [roleOverrides, setRoleOverrides] = useState({});
-    const [rejectReasons, setRejectReasons] = useState({});
+    // Invitation filter/cancel state
+    const [invitationStatusFilter, setInvitationStatusFilter] = useState('ALL');
+
+    // User project-role assignment modal state
+    const [assignModalUser, setAssignModalUser] = useState(null);
+    const [assignProjectId, setAssignProjectId] = useState('');
+    const [assignRoleCode, setAssignRoleCode] = useState('');
 
     // Role CRUD state
     const [newRoleName, setNewRoleName] = useState('');
     const [newRoleDesc, setNewRoleDesc] = useState('');
+    const [newRolePerms, setNewRolePerms] = useState({});
+    const [showNewRolePerms, setShowNewRolePerms] = useState(false);
     const [editingRoleId, setEditingRoleId] = useState(null);
     const [editRoleForm, setEditRoleForm] = useState({
         role_name: '',
         description: '',
         is_active: true,
+        is_system: false,
+        permissions: {},
     });
 
     // Permission saving state
@@ -175,27 +190,46 @@ export default function SuperAdminPanel({ currentUser }) {
         navigate('/login', { replace: true });
     };
 
-    const roleOptions = useMemo(() => {
-        const activeDbRoles = roles
-            .filter((r) => r.is_active !== 0 && r.is_active !== false)
-            .map((r) => r.role_name)
-            .filter(Boolean);
-        return activeDbRoles.length > 0 ? activeDbRoles : FALLBACK_ROLES;
+    const filteredInvitations = useMemo(() => {
+        if (invitationStatusFilter === 'ALL') return invitations;
+        return invitations.filter((i) => i.status === invitationStatusFilter);
+    }, [invitations, invitationStatusFilter]);
+
+    const posisiSelectOptions = useMemo(() => {
+        const map = new Map();
+        OFFICIAL_POSISI_LIST.forEach((code) => {
+            map.set(code, POSISI_LABELS[code] || code);
+        });
+        roles
+            .filter(
+                (r) =>
+                    r.is_active !== 0 &&
+                    r.is_active !== false &&
+                    normalizePosisiKey(r.posisi_code || r.role_name) !== 'super_admin'
+            )
+            .forEach((r) => {
+                const code = normalizePosisiKey(r.posisi_code || r.role_name);
+                if (code && !map.has(code)) {
+                    map.set(code, r.role_name);
+                }
+            });
+        return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
     }, [roles]);
 
     const filteredUsers = useMemo(() => {
         const q = userSearch.trim().toLowerCase();
         return users.filter((u) => {
+            const sysRole = normalizeSystemRole(u.role);
+            const userPos = normalizePosisiKey(u.posisi);
             const matchSearch =
                 !q ||
                 String(u.nama || '').toLowerCase().includes(q) ||
                 String(u.email || '').toLowerCase().includes(q) ||
-                String(u.posisi || '').toLowerCase().includes(q);
+                String(u.posisi_label || u.posisi || '').toLowerCase().includes(q);
             const matchRole =
                 userRoleFilter === 'ALL' ||
-                (userRoleFilter === 'SuperAdmin' &&
-                    String(u.role || '').toLowerCase() === 'superadmin') ||
-                String(u.posisi || '').toLowerCase() === userRoleFilter.toLowerCase();
+                (userRoleFilter === 'super_admin' && sysRole === 'super_admin') ||
+                userPos === normalizePosisiKey(userRoleFilter);
             return matchSearch && matchRole;
         });
     }, [users, userSearch, userRoleFilter]);
@@ -206,41 +240,45 @@ export default function SuperAdminPanel({ currentUser }) {
         return list.filter((m) => String(m.proyek_id) === String(mosProjectFilter));
     }, [overview, mosProjectFilter]);
 
-    const handleReview = async (invitationId, decision, defaultRole) => {
+    const handleCancelInvitationByAdmin = async (invitation) => {
+        if (!confirm(`Batalkan undangan untuk ${invitation.invited_email} pada proyek "${invitation.nama_proyek}"?`)) {
+            return;
+        }
         setFeedback({ type: '', text: '' });
-        const chosenRole = roleOverrides[invitationId] || defaultRole;
-        const reason = rejectReasons[invitationId] || '';
-
         try {
-            const res = await apiClient.post(`/api/superadmin/invitations/${invitationId}/review`, {
-                decision,
-                ...(decision === 'approve' ? { approved_role_code: chosenRole } : {}),
-                ...(decision === 'reject' ? { rejection_reason: reason } : {}),
+            const res = await apiClient.post(`/api/superadmin/invitations/${invitation.id}/review`, {
+                decision: 'cancel',
+                rejection_reason: 'Dibatalkan oleh SuperAdmin',
             });
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Tinjauan undangan berhasil disimpan.',
+                text: res.data?.message || 'Undangan berhasil dibatalkan.',
             });
             await loadData();
         } catch (err) {
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memproses tinjauan undangan.',
+                text: err?.response?.data?.message || 'Gagal membatalkan undangan.',
             });
         }
     };
 
-    const handleUserRoleChange = async (userId, nextRole, nextPosisi, nextActive) => {
+    const handleUserRoleChange = async (userId, nextRole, nextPosisi, nextActive, projectId = null) => {
         setFeedback({ type: '', text: '' });
         try {
             const res = await apiClient.patch(`/api/superadmin/users/${userId}/role`, {
                 ...(nextRole !== undefined ? { role: nextRole } : {}),
                 ...(nextPosisi !== undefined ? { posisi: nextPosisi } : {}),
                 ...(nextActive !== undefined ? { is_active: nextActive } : {}),
+                ...(projectId ? { project_id: Number(projectId) } : {}),
             });
+            const updated = res.data?.data;
+            const detailText = updated
+                ? ` (${updated.role}${updated.role === 'user' ? ` · ${updated.posisi_label || updated.posisi || 'Belum Ditentukan'}` : ''})`
+                : '';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Role pengguna berhasil diperbarui.',
+                text: `${res.data?.message || 'Role dan posisi pengguna berhasil diperbarui.'}${detailText}`,
             });
             await loadData();
         } catch (err) {
@@ -251,6 +289,21 @@ export default function SuperAdminPanel({ currentUser }) {
         }
     };
 
+    const handleAssignProjectRoleSubmit = async (e) => {
+        e.preventDefault();
+        if (!assignModalUser || !assignProjectId || !assignRoleCode) return;
+        await handleUserRoleChange(
+            assignModalUser.id,
+            undefined,
+            assignRoleCode,
+            undefined,
+            assignProjectId
+        );
+        setAssignModalUser(null);
+        setAssignProjectId('');
+        setAssignRoleCode('');
+    };
+
     const handleCreateRole = async (e) => {
         e.preventDefault();
         if (!newRoleName.trim()) return;
@@ -259,9 +312,12 @@ export default function SuperAdminPanel({ currentUser }) {
             const res = await apiClient.post('/api/superadmin/roles', {
                 role_name: newRoleName.trim(),
                 description: newRoleDesc.trim() || null,
+                ...(Object.keys(newRolePerms).length > 0 ? { permissions: newRolePerms } : {}),
             });
             setNewRoleName('');
             setNewRoleDesc('');
+            setNewRolePerms({});
+            setShowNewRolePerms(false);
             setFeedback({
                 type: 'success',
                 text: res.data?.message || 'Role baru berhasil ditambahkan.',
@@ -281,12 +337,20 @@ export default function SuperAdminPanel({ currentUser }) {
             role_name: roleItem.role_name || '',
             description: roleItem.description || '',
             is_active: roleItem.is_active !== 0 && roleItem.is_active !== false,
+            is_system: Boolean(roleItem.is_system),
+            permissions: roleItem.permissions || permData.matrix?.[roleItem.role_name] || {},
         });
     };
 
     const cancelEditRole = () => {
         setEditingRoleId(null);
-        setEditRoleForm({ role_name: '', description: '', is_active: true });
+        setEditRoleForm({
+            role_name: '',
+            description: '',
+            is_active: true,
+            is_system: false,
+            permissions: {},
+        });
     };
 
     const handleSaveRole = async (roleId) => {
@@ -297,6 +361,7 @@ export default function SuperAdminPanel({ currentUser }) {
                 role_name: editRoleForm.role_name.trim(),
                 description: editRoleForm.description.trim() || null,
                 is_active: editRoleForm.is_active,
+                permissions: editRoleForm.permissions,
             });
             cancelEditRole();
             setFeedback({
@@ -397,14 +462,15 @@ export default function SuperAdminPanel({ currentUser }) {
     };
 
     const pendingInvitationsCount = invitations.filter(
-        (i) => i.status === 'pending_approval'
+        (i) => i.status === 'Pending' || i.status === 'pending_approval'
     ).length;
 
     const kpis = overview?.kpis || {};
 
     return (
         <div className="min-h-screen bg-[#070c16] text-slate-100 flex items-stretch text-left">
-            <SuperAdminSidebar
+            <AppSidebar
+                mode="superadmin"
                 currentUser={currentUser}
                 activeTab={activeTab}
                 onSelectTab={setActiveTab}
@@ -500,7 +566,7 @@ export default function SuperAdminPanel({ currentUser }) {
                         <div>
                             <div className="text-xs text-slate-400">Sisa MOS Lintas Proyek</div>
                             <div className="text-2xl font-bold text-sky-300 mt-1 tabular-nums">
-                                {kpis.total_mos_sisa ?? 0}
+                                {formatNumberId(kpis.total_mos_sisa ?? 0)}
                             </div>
                             <div className="text-[11px] text-slate-400 mt-1">
                                 {kpis.total_mos_items ?? 0} catatan material
@@ -697,151 +763,109 @@ export default function SuperAdminPanel({ currentUser }) {
                     </div>
                 )}
 
-                {/* TAB 2: PERMINTAAN UNDANGAN */}
+                {/* TAB 2: MONITORING UNDANGAN PROYEK */}
                 {activeTab === 'invitations' && (
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                <tr>
-                                    <th className="px-3 py-3">Proyek</th>
-                                    <th className="px-3 py-3">PM Pengundang</th>
-                                    <th className="px-3 py-3">Email Calon Anggota</th>
-                                    <th className="px-3 py-3">Role Diminta / Final</th>
-                                    <th className="px-3 py-3">Tanggal</th>
-                                    <th className="px-3 py-3">Status</th>
-                                    <th className="px-3 py-3">Aksi SuperAdmin</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/80">
-                                {invitations.map((inv) => {
-                                    const selectedRole =
-                                        roleOverrides[inv.id] ??
-                                        inv.approved_role_code ??
-                                        inv.requested_role_code;
-                                    const isPending = inv.status === 'pending_approval';
-                                    const inviteRoleChoices = Array.from(
-                                        new Set([...(selectedRole ? [selectedRole] : []), ...roleOptions])
-                                    );
-                                    return (
-                                        <tr key={inv.id} className="hover:bg-slate-900/40">
-                                            <td className="px-3 py-3 font-medium text-white">
-                                                {inv.nama_proyek}
-                                            </td>
-                                            <td className="px-3 py-3">{inv.invited_by_nama || '-'}</td>
-                                            <td className="px-3 py-3 break-all">{inv.invited_email}</td>
-                                            <td className="px-3 py-3 space-y-1">
-                                                <div>
-                                                    Diminta:{' '}
-                                                    <span className="text-slate-200">
-                                                        {inv.requested_role_code}
-                                                    </span>
-                                                </div>
-                                                {isPending ? (
-                                                    <div className="flex items-center gap-1">
-                                                        <Edit3 className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                                                        <select
-                                                            value={selectedRole}
-                                                            onChange={(e) =>
-                                                                setRoleOverrides((prev) => ({
-                                                                    ...prev,
-                                                                    [inv.id]: e.target.value,
-                                                                }))
-                                                            }
-                                                            className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
-                                                        >
-                                                            {inviteRoleChoices.map((r) => (
-                                                                <option key={r} value={r}>
-                                                                    {r}
-                                                                </option>
-                                                            ))}
-                                                        </select>
+                    <div className="space-y-4">
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                            <div className="text-xs text-slate-300">
+                                Pemantauan seluruh undangan proyek yang dikirim oleh Project Manager ke anggota tim.
+                            </div>
+                            <select
+                                value={invitationStatusFilter}
+                                onChange={(e) => setInvitationStatusFilter(e.target.value)}
+                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                            >
+                                <option value="ALL">Semua Status ({invitations.length})</option>
+                                <option value="Pending">Menunggu Konfirmasi (Pending)</option>
+                                <option value="Accepted">Diterima (Accepted)</option>
+                                <option value="Rejected">Ditolak (Rejected)</option>
+                                <option value="Expired">Kedaluwarsa (Expired)</option>
+                                <option value="Cancelled">Dibatalkan (Cancelled)</option>
+                            </select>
+                        </div>
+
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                    <tr>
+                                        <th className="px-3 py-3">Proyek</th>
+                                        <th className="px-3 py-3">Pengundang</th>
+                                        <th className="px-3 py-3">Penerima Undangan</th>
+                                        <th className="px-3 py-3">Role Ditawarkan</th>
+                                        <th className="px-3 py-3">Waktu & Masa Berlaku</th>
+                                        <th className="px-3 py-3">Status</th>
+                                        <th className="px-3 py-3">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {filteredInvitations.map((inv) => {
+                                        const stMeta = getInvitationStatusMeta(inv.status);
+                                        const isPending = inv.status === 'Pending' || inv.status === 'pending_approval';
+                                        return (
+                                            <tr key={inv.id} className="hover:bg-slate-900/40">
+                                                <td className="px-3 py-3">
+                                                    <div className="font-medium text-white">{inv.nama_proyek}</div>
+                                                    <div className="text-[11px] text-slate-500">{inv.lokasi || '-'}</div>
+                                                </td>
+                                                <td className="px-3 py-3">{inv.invited_by_nama || '-'}</td>
+                                                <td className="px-3 py-3">
+                                                    <div className="font-medium text-slate-200">
+                                                        {inv.invited_user_nama || 'Belum Terdaftar'}
                                                     </div>
-                                                ) : (
-                                                    <div>
-                                                        Final:{' '}
-                                                        <strong className="text-emerald-300">
-                                                            {inv.approved_role_code || '-'}
-                                                        </strong>
+                                                    <div className="text-[11px] text-slate-400 break-all">
+                                                        {inv.invited_email}
                                                     </div>
-                                                )}
-                                            </td>
-                                            <td className="px-3 py-3 whitespace-nowrap">
-                                                {inv.created_at
-                                                    ? new Date(inv.created_at).toLocaleDateString('id-ID')
-                                                    : '-'}
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-200 whitespace-nowrap">
-                                                    {inv.status}
-                                                </span>
-                                                {inv.rejection_reason && (
-                                                    <div className="text-[11px] text-rose-300 mt-1">
-                                                        Alasan: {inv.rejection_reason}
-                                                    </div>
-                                                )}
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                {isPending ? (
-                                                    <div className="space-y-1.5 min-w-[175px]">
-                                                        <div className="flex items-center gap-1.5">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    handleReview(
-                                                                        inv.id,
-                                                                        'approve',
-                                                                        inv.requested_role_code
-                                                                    )
-                                                                }
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
-                                                            >
-                                                                <Check className="w-3.5 h-3.5" />
-                                                                <span>Setujui</span>
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    handleReview(
-                                                                        inv.id,
-                                                                        'reject',
-                                                                        inv.requested_role_code
-                                                                    )
-                                                                }
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium cursor-pointer"
-                                                            >
-                                                                <X className="w-3.5 h-3.5" />
-                                                                <span>Tolak</span>
-                                                            </button>
+                                                </td>
+                                                <td className="px-3 py-3 font-medium text-blue-300">
+                                                    {inv.approved_role_code || inv.requested_role_code}
+                                                </td>
+                                                <td className="px-3 py-3 whitespace-nowrap space-y-0.5">
+                                                    <div>Dikirim: {formatDateId(inv.created_at)}</div>
+                                                    {inv.expires_at && (
+                                                        <div className="text-[11px] text-slate-500">
+                                                            Batas: {formatDateId(inv.expires_at)}
                                                         </div>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Alasan tolak (opsional)"
-                                                            value={rejectReasons[inv.id] || ''}
-                                                            onChange={(e) =>
-                                                                setRejectReasons((prev) => ({
-                                                                    ...prev,
-                                                                    [inv.id]: e.target.value,
-                                                                }))
-                                                            }
-                                                            className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
-                                                        />
-                                                    </div>
-                                                ) : (
-                                                    <span className="text-slate-500">Selesai ditinjau</span>
-                                                )}
+                                                    )}
+                                                </td>
+                                                <td className="px-3 py-3">
+                                                    <span
+                                                        className={`inline-flex px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap ${stMeta.className}`}
+                                                    >
+                                                        {stMeta.label}
+                                                    </span>
+                                                    {inv.rejection_reason && (
+                                                        <div className="text-[11px] text-rose-300 mt-1">
+                                                            Alasan: {inv.rejection_reason}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-3 py-3">
+                                                    {isPending ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleCancelInvitationByAdmin(inv)}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-medium cursor-pointer"
+                                                        >
+                                                            <Ban className="w-3.5 h-3.5" />
+                                                            <span>Batalkan</span>
+                                                        </button>
+                                                    ) : (
+                                                        <span className="text-slate-500">Selesai</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    {filteredInvitations.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                                                Tidak ada data undangan pada filter ini.
                                             </td>
                                         </tr>
-                                    );
-                                })}
-                                {invitations.length === 0 && (
-                                    <tr>
-                                        <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
-                                            Belum ada permintaan undangan.
-                                        </td>
-                                    </tr>
-                                )}
-                            </tbody>
-                        </table>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 )}
 
@@ -864,11 +888,11 @@ export default function SuperAdminPanel({ currentUser }) {
                                 onChange={(e) => setUserRoleFilter(e.target.value)}
                                 className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
                             >
-                                <option value="ALL">Semua Role ({users.length})</option>
-                                <option value="SuperAdmin">SuperAdmin</option>
-                                {roleOptions.map((r) => (
-                                    <option key={r} value={r}>
-                                        {r}
+                                <option value="ALL">Semua Role & Posisi ({users.length})</option>
+                                <option value="super_admin">super_admin (Super Admin)</option>
+                                {posisiSelectOptions.map((opt) => (
+                                    <option key={opt.code} value={opt.code}>
+                                        {opt.label} ({opt.code})
                                     </option>
                                 ))}
                             </select>
@@ -880,64 +904,98 @@ export default function SuperAdminPanel({ currentUser }) {
                                     <tr>
                                         <th className="px-3 py-3">Nama</th>
                                         <th className="px-3 py-3">Email</th>
-                                        <th className="px-3 py-3">Role Sistem</th>
-                                        <th className="px-3 py-3">Posisi Default</th>
+                                        <th className="px-3 py-3">Role (Kategori)</th>
+                                        <th className="px-3 py-3">Posisi Pekerjaan</th>
                                         <th className="px-3 py-3">Proyek Aktif</th>
                                         <th className="px-3 py-3">Status Akun</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                     {filteredUsers.map((u) => {
-                                        const userRoleChoices = Array.from(
-                                            new Set([...(u.posisi ? [u.posisi] : []), ...roleOptions])
-                                        );
+                                        const sysRole =
+                                            normalizeSystemRole(u.role) === 'super_admin'
+                                                ? 'super_admin'
+                                                : 'user';
+                                        const userPos = normalizePosisiKey(u.posisi) || '';
                                         return (
                                             <tr key={u.id}>
                                                 <td className="px-3 py-3 font-medium text-white">{u.nama}</td>
                                                 <td className="px-3 py-3 break-all">{u.email}</td>
                                                 <td className="px-3 py-3">
                                                     <select
-                                                        value={u.role || 'user'}
+                                                        value={sysRole}
                                                         onChange={(e) =>
                                                             handleUserRoleChange(
                                                                 u.id,
                                                                 e.target.value,
-                                                                undefined,
+                                                                e.target.value === 'super_admin' ? null : undefined,
                                                                 undefined
                                                             )
                                                         }
                                                         className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
                                                     >
                                                         <option value="user">user</option>
-                                                        <option value="SuperAdmin">SuperAdmin</option>
+                                                        <option value="super_admin">super_admin</option>
                                                     </select>
                                                 </td>
                                                 <td className="px-3 py-3">
-                                                    <select
-                                                        value={u.posisi || roleOptions[0] || 'Project Manager'}
-                                                        onChange={(e) =>
-                                                            handleUserRoleChange(
-                                                                u.id,
-                                                                undefined,
-                                                                e.target.value,
-                                                                undefined
-                                                            )
-                                                        }
-                                                        className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
-                                                    >
-                                                        {userRoleChoices.map((r) => (
-                                                            <option key={r} value={r}>
-                                                                {r}
-                                                            </option>
-                                                        ))}
-                                                    </select>
+                                                    {sysRole === 'super_admin' ? (
+                                                        <span className="text-[11px] italic text-slate-500">
+                                                            Tidak diperlukan (super_admin)
+                                                        </span>
+                                                    ) : (
+                                                        <select
+                                                            value={userPos}
+                                                            onChange={(e) =>
+                                                                handleUserRoleChange(
+                                                                    u.id,
+                                                                    undefined,
+                                                                    e.target.value === '' ? null : e.target.value,
+                                                                    undefined
+                                                                )
+                                                            }
+                                                            className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                        >
+                                                            <option value="">Belum Ditentukan</option>
+                                                            {posisiSelectOptions.map((opt) => (
+                                                                <option key={opt.code} value={opt.code}>
+                                                                    {opt.label} ({opt.code})
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    )}
                                                 </td>
                                                 <td className="px-3 py-3">
-                                                    {(u.memberships || []).length > 0
-                                                        ? u.memberships
-                                                            .map((m) => `${m.nama_proyek} (${m.role_code})`)
-                                                            .join(', ')
-                                                        : '-'}
+                                                    <div className="flex flex-wrap gap-1.5 items-center">
+                                                        {(u.memberships || []).length > 0 ? (
+                                                            u.memberships.map((m) => (
+                                                                <span
+                                                                    key={`${u.id}-${m.project_id}`}
+                                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200"
+                                                                >
+                                                                    <span>{m.nama_proyek}</span>
+                                                                    <span className="text-blue-400 font-semibold">
+                                                                        ({m.role_code})
+                                                                    </span>
+                                                                </span>
+                                                            ))
+                                                        ) : (
+                                                            <span className="text-slate-500">Belum tergabung</span>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setAssignModalUser(u);
+                                                                setAssignProjectId(projects[0]?.id ? String(projects[0].id) : '');
+                                                                setAssignRoleCode(normalizePosisiKey(u.posisi) || 'staff_proyek');
+                                                            }}
+                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] cursor-pointer"
+                                                            title="Tetapkan proyek dan role pengguna"
+                                                        >
+                                                            <UserPlus className="w-3 h-3" />
+                                                            <span>Atur Proyek</span>
+                                                        </button>
+                                                    </div>
                                                 </td>
                                                 <td className="px-3 py-3">
                                                     <button
@@ -972,40 +1030,82 @@ export default function SuperAdminPanel({ currentUser }) {
                     <div className="space-y-4">
                         <form
                             onSubmit={handleCreateRole}
-                            className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-3 gap-3 items-end"
+                            className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 space-y-3"
                         >
-                            <div>
-                                <label className="block text-[11px] text-slate-400 mb-1">
-                                    Nama Role Baru
-                                </label>
-                                <input
-                                    type="text"
-                                    value={newRoleName}
-                                    onChange={(e) => setNewRoleName(e.target.value)}
-                                    placeholder="Contoh: Site Engineer"
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                    required
-                                />
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                                <div>
+                                    <label className="block text-[11px] text-slate-400 mb-1">
+                                        Nama Role Baru
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={newRoleName}
+                                        onChange={(e) => setNewRoleName(e.target.value)}
+                                        placeholder="Contoh: Site Engineer"
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                        required
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] text-slate-400 mb-1">
+                                        Deskripsi Tugas (Opsional)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={newRoleDesc}
+                                        onChange={(e) => setNewRoleDesc(e.target.value)}
+                                        placeholder="Ringkasan tanggung jawab role"
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                    />
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowNewRolePerms((v) => !v)}
+                                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
+                                    >
+                                        {showNewRolePerms ? 'Tutup Izin' : 'Atur Izin Awal'}
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
+                                    >
+                                        <Plus className="w-4 h-4" />
+                                        <span>Tambah Role</span>
+                                    </button>
+                                </div>
                             </div>
-                            <div>
-                                <label className="block text-[11px] text-slate-400 mb-1">
-                                    Deskripsi Tugas (Opsional)
-                                </label>
-                                <input
-                                    type="text"
-                                    value={newRoleDesc}
-                                    onChange={(e) => setNewRoleDesc(e.target.value)}
-                                    placeholder="Ringkasan tanggung jawab role"
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                />
-                            </div>
-                            <button
-                                type="submit"
-                                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
-                            >
-                                <Plus className="w-4 h-4" />
-                                <span>Tambah Role</span>
-                            </button>
+
+                            {showNewRolePerms && (permData.catalog || []).length > 0 && (
+                                <div className="pt-3 border-t border-slate-800/80">
+                                    <div className="text-[11px] font-semibold text-slate-300 mb-2">
+                                        Konfigurasi Hak Akses Awal Role Baru:
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                        {permData.catalog.map((perm) => {
+                                            const checked = Boolean(newRolePerms[perm.key]);
+                                            return (
+                                                <label
+                                                    key={perm.key}
+                                                    className="flex items-center gap-2 bg-[#131c2e] border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300 cursor-pointer hover:border-blue-500/40"
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={(e) =>
+                                                            setNewRolePerms((prev) => ({
+                                                                ...prev,
+                                                                [perm.key]: e.target.checked,
+                                                            }))
+                                                        }
+                                                    />
+                                                    <span>{perm.label}</span>
+                                                </label>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
                         </form>
 
                         <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
@@ -1014,6 +1114,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                     <tr>
                                         <th className="px-3 py-3">Nama Role</th>
                                         <th className="px-3 py-3">Deskripsi</th>
+                                        <th className="px-3 py-3">Relasi Aktif</th>
                                         <th className="px-3 py-3">Status</th>
                                         <th className="px-3 py-3">Aksi</th>
                                     </tr>
@@ -1022,10 +1123,15 @@ export default function SuperAdminPanel({ currentUser }) {
                                     {roles.map((r) => {
                                         const isEditing = editingRoleId === r.id;
                                         const isActive = r.is_active !== 0 && r.is_active !== false;
+                                        const isProtected = Boolean(r.is_system);
+                                        const inUseCount =
+                                            Number(r.active_members_count || 0) +
+                                            Number(r.users_count || 0);
+
                                         return (
                                             <tr key={r.id}>
                                                 <td className="px-3 py-3 font-medium text-white">
-                                                    {isEditing ? (
+                                                    {isEditing && !isProtected ? (
                                                         <input
                                                             type="text"
                                                             value={editRoleForm.role_name}
@@ -1038,28 +1144,70 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
                                                         />
                                                     ) : (
-                                                        r.role_name
+                                                        <div className="flex items-center gap-2">
+                                                            <span>{r.role_name}</span>
+                                                            {isProtected && (
+                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                                                    <Lock className="w-2.5 h-2.5" />
+                                                                    <span>Role Inti</span>
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </td>
                                                 <td className="px-3 py-3">
                                                     {isEditing ? (
-                                                        <input
-                                                            type="text"
-                                                            value={editRoleForm.description}
-                                                            onChange={(e) =>
-                                                                setEditRoleForm((prev) => ({
-                                                                    ...prev,
-                                                                    description: e.target.value,
-                                                                }))
-                                                            }
-                                                            className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
-                                                        />
+                                                        <div className="space-y-2">
+                                                            <input
+                                                                type="text"
+                                                                value={editRoleForm.description}
+                                                                onChange={(e) =>
+                                                                    setEditRoleForm((prev) => ({
+                                                                        ...prev,
+                                                                        description: e.target.value,
+                                                                    }))
+                                                                }
+                                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                            />
+                                                            {r.role_name.toLowerCase() !== 'superadmin' &&
+                                                                (permData.catalog || []).length > 0 && (
+                                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                                                                        {permData.catalog.map((perm) => (
+                                                                            <label
+                                                                                key={perm.key}
+                                                                                className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer"
+                                                                            >
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    checked={Boolean(
+                                                                                        editRoleForm.permissions?.[perm.key]
+                                                                                    )}
+                                                                                    onChange={(e) =>
+                                                                                        setEditRoleForm((prev) => ({
+                                                                                            ...prev,
+                                                                                            permissions: {
+                                                                                                ...(prev.permissions || {}),
+                                                                                                [perm.key]: e.target.checked,
+                                                                                            },
+                                                                                        }))
+                                                                                    }
+                                                                                />
+                                                                                <span>{perm.label}</span>
+                                                                            </label>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                        </div>
                                                     ) : (
                                                         r.description || '-'
                                                     )}
                                                 </td>
+                                                <td className="px-3 py-3 whitespace-nowrap text-[11px] text-slate-400">
+                                                    {Number(r.active_members_count || 0)} anggota ·{' '}
+                                                    {Number(r.users_count || 0)} akun
+                                                </td>
                                                 <td className="px-3 py-3">
-                                                    {isEditing ? (
+                                                    {isEditing && !isProtected ? (
                                                         <label className="inline-flex items-center gap-1.5 text-xs">
                                                             <input
                                                                 type="checkbox"
@@ -1115,10 +1263,18 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             </button>
                                                             <button
                                                                 type="button"
+                                                                disabled={isProtected || inUseCount > 0}
+                                                                title={
+                                                                    isProtected
+                                                                        ? 'Role inti sistem tidak dapat dihapus'
+                                                                        : inUseCount > 0
+                                                                          ? 'Role masih dipakai oleh anggota/pengguna aktif'
+                                                                          : 'Hapus role'
+                                                                }
                                                                 onClick={() =>
                                                                     handleDeleteRole(r.id, r.role_name)
                                                                 }
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-medium cursor-pointer"
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-300 font-medium cursor-pointer"
                                                             >
                                                                 <Trash2 className="w-3.5 h-3.5" />
                                                                 <span>Hapus</span>
@@ -1131,7 +1287,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                     })}
                                     {roles.length === 0 && (
                                         <tr>
-                                            <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                                            <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
                                                 Belum ada data role di database.
                                             </td>
                                         </tr>
@@ -1459,35 +1615,138 @@ export default function SuperAdminPanel({ currentUser }) {
                                 <tr>
                                     <th className="px-3 py-3">Waktu</th>
                                     <th className="px-3 py-3">Aktor</th>
-                                    <th className="px-3 py-3">Aksi</th>
+                                    <th className="px-3 py-3">Aktivitas</th>
                                     <th className="px-3 py-3">Proyek</th>
-                                    <th className="px-3 py-3">Detail</th>
+                                    <th className="px-3 py-3">Informasi Detail</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {logs.map((l) => (
-                                    <tr key={l.id}>
-                                        <td className="px-3 py-3 whitespace-nowrap">
-                                            {l.created_at
-                                                ? new Date(l.created_at).toLocaleString('id-ID')
-                                                : '-'}
-                                        </td>
-                                        <td className="px-3 py-3">
-                                            {l.actor_nama || l.actor_email || 'Sistem'}
-                                        </td>
-                                        <td className="px-3 py-3 font-mono text-[11px] text-blue-300">
-                                            {l.action}
-                                        </td>
-                                        <td className="px-3 py-3">{l.nama_proyek || '-'}</td>
-                                        <td className="px-3 py-3 font-mono text-[11px] text-slate-400">
-                                            {typeof l.details === 'string'
-                                                ? l.details
-                                                : JSON.stringify(l.details || {})}
+                                {logs.map((l) => {
+                                    const actionMeta = getActivityActionMeta(l.action);
+                                    const detailItems = parseActivityDetailsToItems(l.details);
+                                    return (
+                                        <tr key={l.id} className="hover:bg-slate-900/40 align-top">
+                                            <td className="px-3 py-3 whitespace-nowrap text-slate-400">
+                                                {formatDateTimeId(l.created_at)}
+                                            </td>
+                                            <td className="px-3 py-3">
+                                                <div className="font-medium text-white">
+                                                    {l.actor_nama || 'Sistem'}
+                                                </div>
+                                                {l.actor_email && (
+                                                    <div className="text-[11px] text-slate-400">
+                                                        {l.actor_email}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td className="px-3 py-3">
+                                                <span
+                                                    className={`inline-flex px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap ${actionMeta.tone}`}
+                                                >
+                                                    {actionMeta.label}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-3">
+                                                {l.nama_proyek || <span className="text-slate-500">Global Sistem</span>}
+                                            </td>
+                                            <td className="px-3 py-3">
+                                                {detailItems.length === 0 ? (
+                                                    <span className="text-slate-500">Tidak ada detail tambahan</span>
+                                                ) : (
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {detailItems.map((item) => (
+                                                            <div
+                                                                key={`${l.id}-${item.key || item.label}`}
+                                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#131c2e] border border-slate-800 text-[11px]"
+                                                            >
+                                                                <span className="text-slate-400">
+                                                                    {item.label}:
+                                                                </span>
+                                                                <span className="text-slate-100 font-medium">
+                                                                    {item.value}
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                                {logs.length === 0 && (
+                                    <tr>
+                                        <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                                            Belum ada catatan aktivitas sistem.
                                         </td>
                                     </tr>
-                                ))}
+                                )}
                             </tbody>
                         </table>
+                    </div>
+                )}
+
+                {/* MODAL TETAPKAN PROYEK & ROLE PENGGUNA */}
+                {assignModalUser && (
+                    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+                        <form
+                            onSubmit={handleAssignProjectRoleSubmit}
+                            className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-md w-full space-y-4"
+                        >
+                            <div>
+                                <h2 className="text-base font-bold text-white">
+                                    Atur Proyek & Role Pengguna
+                                </h2>
+                                <p className="text-xs text-slate-400 mt-0.5">
+                                    Tetapkan peran aktif untuk <strong className="text-white">{assignModalUser.nama}</strong> ({assignModalUser.email}).
+                                </p>
+                            </div>
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">Pilih Proyek *</label>
+                                <select
+                                    required
+                                    value={assignProjectId}
+                                    onChange={(e) => setAssignProjectId(e.target.value)}
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                >
+                                    <option value="">-- Pilih Proyek --</option>
+                                    {projects.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                            {p.nama_proyek}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">Pilih Role *</label>
+                                <select
+                                    required
+                                    value={assignRoleCode}
+                                    onChange={(e) => setAssignRoleCode(e.target.value)}
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                >
+                                    {posisiSelectOptions.map((opt) => (
+                                        <option key={opt.code} value={opt.code}>
+                                            {opt.label} ({opt.code})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div className="flex justify-end gap-2 pt-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setAssignModalUser(null)}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    Simpan Penetapan
+                                </button>
+                            </div>
+                        </form>
                     </div>
                 )}
             </div>

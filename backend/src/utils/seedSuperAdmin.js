@@ -29,18 +29,18 @@ async function seedSuperAdmin() {
   if (existing.length > 0) {
     await db.query(
       `UPDATE users
-       SET nama = ?, password = ?, role = 'SuperAdmin', is_active = 1
+       SET nama = ?, password = ?, role = 'super_admin', posisi = NULL, is_active = 1
        WHERE id = ?`,
       [nama, hashedPassword, existing[0].id]
     );
-    console.log(`[SEED SUPERADMIN] Akun SuperAdmin diperbarui untuk ${email}.`);
+    console.log(`[SEED SUPERADMIN] Akun super_admin diperbarui untuk ${email}.`);
   } else {
     await db.query(
       `INSERT INTO users (nama, email, password, posisi, role, is_active)
-       VALUES (?, ?, ?, 'Project Manager', 'SuperAdmin', 1)`,
+       VALUES (?, ?, ?, NULL, 'super_admin', 1)`,
       [nama, email, hashedPassword]
     );
-    console.log(`[SEED SUPERADMIN] Akun SuperAdmin baru dibuat untuk ${email}.`);
+    console.log(`[SEED SUPERADMIN] Akun super_admin baru dibuat untuk ${email}.`);
   }
 
   process.exit(0);

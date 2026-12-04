@@ -1,6 +1,7 @@
 const ExcelJS = require('exceljs');
 const PDFDocument = require('pdfkit');
 const db = require('../config/db');
+const { isSuperAdminRole } = require('../middleware/authMiddleware');
 
 const parseNum = (val) => {
     if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
@@ -82,13 +83,18 @@ const parseQueryFilters = (query = {}) => {
     return { proyekId, month, materialKey };
 };
 
-async function queryFilteredMos({ proyekId, month, materialKey }) {
+async function queryFilteredMos({ proyekId, month, materialKey }, user = null) {
     const conditions = [];
     const params = [];
 
     if (proyekId) {
         conditions.push('m.proyek_id = ?');
         params.push(proyekId);
+    } else if (user && !isSuperAdminRole(user.role)) {
+        conditions.push(`m.proyek_id IN (
+            SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
+        )`);
+        params.push(user.id);
     }
 
     let projectInfo = null;
@@ -160,7 +166,7 @@ async function queryFilteredMos({ proyekId, month, materialKey }) {
 const exportMosExcel = async (req, res) => {
     try {
         const filters = parseQueryFilters(req.query);
-        const { rows, projectInfo } = await queryFilteredMos(filters);
+        const { rows, projectInfo } = await queryFilteredMos(filters, req.user);
         const { datePart, fullText } = formatExportTimestamp();
 
         const workbook = new ExcelJS.Workbook();
@@ -349,7 +355,7 @@ const exportMosExcel = async (req, res) => {
 const exportMosPdf = async (req, res) => {
     try {
         const filters = parseQueryFilters(req.query);
-        const { rows, projectInfo } = await queryFilteredMos(filters);
+        const { rows, projectInfo } = await queryFilteredMos(filters, req.user);
         const { datePart, fullText } = formatExportTimestamp();
 
         const filename = `MOS_Simpro_${datePart}.pdf`;

@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { isSuperAdminRole } = require('../middleware/authMiddleware');
 
 async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
   if (!proyekId) return;
@@ -53,9 +54,15 @@ async function listMos(req, res) {
 
   try {
     const params = [];
-    const whereSql = proyek_id ? 'WHERE proyek_id = ?' : '';
+    let whereSql = '';
     if (proyek_id) {
+      whereSql = 'WHERE proyek_id = ?';
       params.push(proyek_id);
+    } else if (!isSuperAdminRole(req.user?.role)) {
+      whereSql = `WHERE proyek_id IN (
+        SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
+      )`;
+      params.push(req.user.id);
     }
 
     const [rows] = await db.query(
@@ -96,6 +103,11 @@ async function listProgress(req, res) {
     if (proyek_id) {
       conditions.push('ph.proyek_id = ?');
       params.push(proyek_id);
+    } else if (!isSuperAdminRole(req.user?.role)) {
+      conditions.push(`ph.proyek_id IN (
+        SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
+      )`);
+      params.push(req.user.id);
     }
     if (bangunan_id) {
       conditions.push('ph.bangunan_id = ?');

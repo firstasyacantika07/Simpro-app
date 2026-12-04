@@ -8,13 +8,21 @@ const {
   hashToken,
 } = require('../config/auth');
 const {
+  getPermissionsForRole,
+  normalizeSystemRole,
+  normalizePosisi,
+  getPosisiDisplayLabel,
+  PERMISSION_CATALOG,
+} = require('../config/permissionCatalog');
+const {
   buildAccessToken,
   buildRefreshToken,
   verifyRefreshToken,
 } = require('../services/tokenService');
 const {
   validateInvitationToken,
-  activateInvitationForUser,
+  listPendingInvitationsForUser,
+  linkPendingInvitationsToNewUser,
   logActivity,
 } = require('../services/invitationService');
 
@@ -59,24 +67,78 @@ async function getUserProjectMemberships(userId, email = '') {
   return legacyRows;
 }
 
-async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayload = {}) {
-  const memberships = await getUserProjectMemberships(userRow.id, userRow.email);
-  const primaryMembership = memberships[0] || null;
-  const effectivePosition = primaryMembership?.role_code || userRow.posisi || 'Staff Proyek';
-  const effectiveRole =
-    String(userRow.role || '').toLowerCase() === 'superadmin'
-      ? 'SuperAdmin'
-      : effectivePosition;
+async function buildEnrichedUserContext(userRow, preferredProjectId = null) {
+  const systemRole = normalizeSystemRole(userRow.role);
+  const isSuper = systemRole === 'super_admin';
+  const fullPerms = Object.fromEntries(PERMISSION_CATALOG.map((p) => [p.key, true]));
 
-  const user = {
+  if (isSuper) {
+    // Untuk super_admin, posisi tidak perlu dicek (selalu null)
+    return {
+      id: userRow.id,
+      nama: userRow.nama,
+      email: userRow.email,
+      role: 'super_admin',
+      posisi: null,
+      posisi_label: 'Super Admin',
+      token_version: Number(userRow.token_version || 1),
+      active_project_id: null,
+      has_projects: false,
+      permissions: fullPerms,
+      is_active: Number(userRow.is_active) !== 0,
+      memberships: [],
+    };
+  }
+
+  const rawMemberships = await getUserProjectMemberships(userRow.id, userRow.email);
+  const rolePermCache = new Map();
+  const memberships = [];
+
+  for (const m of rawMemberships) {
+    const posisiCode = normalizePosisi(m.role_code || userRow.posisi) || 'staff_proyek';
+    if (!rolePermCache.has(posisiCode)) {
+      rolePermCache.set(posisiCode, await getPermissionsForRole(posisiCode));
+    }
+    memberships.push({
+      ...m,
+      posisi: posisiCode,
+      role_code: getPosisiDisplayLabel(posisiCode),
+      permissions: rolePermCache.get(posisiCode),
+    });
+  }
+
+  const activeMembership =
+    (preferredProjectId
+      ? memberships.find((m) => Number(m.project_id) === Number(preferredProjectId))
+      : null) ||
+    memberships[0] ||
+    null;
+
+  // Acuan utama posisi diambil langsung dari users.posisi terbaru di database (fallback ke activeMembership bila users.posisi kosong)
+  const dbPosisi = normalizePosisi(userRow.posisi);
+  const resolvedPosisi = dbPosisi || normalizePosisi(activeMembership?.posisi || null);
+  const activePermissions = resolvedPosisi ? await getPermissionsForRole(resolvedPosisi) : {};
+
+  return {
     id: userRow.id,
     nama: userRow.nama,
     email: userRow.email,
-    posisi: effectivePosition,
-    role: effectiveRole,
+    role: systemRole === 'user' ? 'user' : systemRole,
+    posisi: resolvedPosisi,
+    posisi_label: getPosisiDisplayLabel(resolvedPosisi),
+    token_version: Number(userRow.token_version || 1),
+    active_project_id: activeMembership?.project_id || null,
+    has_projects: memberships.length > 0,
+    permissions: activePermissions,
     is_active: Number(userRow.is_active) !== 0,
     memberships,
   };
+}
+
+async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayload = {}) {
+  const user = await buildEnrichedUserContext(userRow, extraPayload.preferredProjectId || null);
+  const pendingInvitations =
+    user.role === 'super_admin' ? [] : await listPendingInvitationsForUser(userRow);
 
   const { accessToken, expiresIn, expiresAt } = buildAccessToken(user);
   const { refreshToken, tokenHash, expiresAtDate } = buildRefreshToken(user);
@@ -101,7 +163,11 @@ async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayloa
     token: accessToken,
     expiresIn,
     expiresAt,
-    user,
+    user: {
+      ...user,
+      pending_invitations: pendingInvitations,
+    },
+    pending_invitations: pendingInvitations,
     ...(extraPayload.data ? { data: extraPayload.data } : {}),
   });
 }
@@ -121,7 +187,8 @@ async function login(req, res) {
 
   try {
     const [rows] = await db.query(
-      `SELECT id, nama, email, password, posisi, role, is_active
+      `SELECT id, nama, email, password, posisi, role, is_active,
+              COALESCE(token_version, 1) AS token_version
        FROM users
        WHERE LOWER(email) = LOWER(?) OR LOWER(nama) = LOWER(?)
        ORDER BY CASE WHEN LOWER(email) = LOWER(?) THEN 0 ELSE 1 END
@@ -150,19 +217,25 @@ async function login(req, res) {
     }
 
     if (inviteToken) {
-      const validated = await validateInvitationToken(inviteToken, userRow.email);
-      const conn = await db.getConnection();
       try {
-        await conn.beginTransaction();
-        await activateInvitationForUser(conn, validated.invitation, userRow.id, validated.finalRole);
-        await conn.commit();
-      } catch (txErr) {
-        await conn.rollback();
-        throw txErr;
-      } finally {
-        conn.release();
+        const validated = await validateInvitationToken(inviteToken, userRow.email);
+        if (validated?.invitation?.id) {
+          await db.query(
+            `UPDATE project_invitations
+             SET invited_user_id = ?
+             WHERE id = ? AND status = 'Pending'`,
+            [userRow.id, validated.invitation.id]
+          );
+        }
+      } catch (invErr) {
+        // Jika undangan sudah diterima sebelumnya, tetap izinkan login; jika error lain saat token eksplisit dipakai, laporkan bila email tidak cocok
+        if (invErr.status === 400) {
+          throw invErr;
+        }
       }
     }
+
+    await linkPendingInvitationsToNewUser(db, userRow).catch(() => {});
 
     await logActivity(db, {
       actorUserId: userRow.id,
@@ -221,9 +294,6 @@ async function register(req, res) {
   const password = String(req.body?.password ?? '');
   const confirmPassword =
     req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : password;
-  const inviteToken = String(
-    req.body?.invite_token ?? req.body?.token ?? req.query?.token ?? ''
-  ).trim();
 
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   if (!nama || !email || !password) {
@@ -250,17 +320,7 @@ async function register(req, res) {
     });
   }
 
-  if (!inviteToken) {
-    return res.status(400).json({
-      message:
-        'Registrasi memerlukan undangan proyek yang telah disetujui SuperAdmin. Silakan buka tautan undangan pada email Anda atau hubungi Project Manager.',
-      code: 'INVITATION_REQUIRED',
-    });
-  }
-
   try {
-    const validated = await validateInvitationToken(inviteToken, email);
-
     const [existingRows] = await db.query(
       'SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
       [email]
@@ -268,35 +328,34 @@ async function register(req, res) {
 
     if (existingRows && existingRows.length > 0) {
       return res.status(409).json({
-        message:
-          'Email sudah terdaftar. Silakan login menggunakan akun yang ada untuk menyelesaikan penerimaan undangan proyek.',
+        message: 'Email sudah terdaftar. Silakan login menggunakan akun yang ada.',
         code: 'EMAIL_ALREADY_REGISTERED',
       });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const assignedRole = validated.finalRole;
 
     const conn = await db.getConnection();
     let createdUserRow;
+    let linkedInvitations = [];
     try {
       await conn.beginTransaction();
       const [insertResult] = await conn.query(
         `INSERT INTO users (nama, email, password, posisi, role, is_active)
-         VALUES (?, ?, ?, ?, 'user', 1)`,
-        [nama, email, hashedPassword, assignedRole]
+         VALUES (?, ?, ?, NULL, 'user', 1)`,
+        [nama, email, hashedPassword]
       );
 
       createdUserRow = {
         id: insertResult.insertId,
         nama,
         email,
-        posisi: assignedRole,
+        posisi: null,
         role: 'user',
         is_active: 1,
       };
 
-      await activateInvitationForUser(conn, validated.invitation, createdUserRow.id, assignedRole);
+      linkedInvitations = await linkPendingInvitationsToNewUser(conn, createdUserRow);
       await conn.commit();
     } catch (txErr) {
       await conn.rollback();
@@ -308,16 +367,18 @@ async function register(req, res) {
     await logActivity(db, {
       actorUserId: createdUserRow.id,
       actorRole: 'user',
-      action: 'USER_REGISTERED_VIA_INVITATION',
+      action: 'USER_REGISTERED',
       entityType: 'users',
       entityId: createdUserRow.id,
-      projectId: validated.invitation.project_id,
-      details: { email, role_code: assignedRole },
+      details: { email, pending_invitations_linked: linkedInvitations.length },
       ipAddress: getClientIp(req),
     });
 
     return issueAuthSession(req, res, createdUserRow, 201, {
-      message: 'Registrasi berhasil dan keanggotaan proyek telah diaktifkan.',
+      message:
+        linkedInvitations.length > 0
+          ? 'Registrasi berhasil. Terdapat undangan proyek yang menunggu konfirmasi Anda.'
+          : 'Registrasi akun berhasil. Silakan tunggu undangan proyek dari Project Manager.',
     });
   } catch (err) {
     if (err.status) {
@@ -367,7 +428,9 @@ async function refresh(req, res) {
 
     const userId = decoded?.id || tokenRecord.user_id;
     const [userRows] = await db.query(
-      'SELECT id, nama, email, posisi, role, is_active FROM users WHERE id = ? LIMIT 1',
+      `SELECT id, nama, email, posisi, role, is_active,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? LIMIT 1`,
       [userId]
     );
 
@@ -375,6 +438,19 @@ async function refresh(req, res) {
     if (!userRow || Number(userRow.is_active) === 0) {
       return res.status(401).json({
         message: 'Pengguna tidak ditemukan atau tidak aktif.',
+      });
+    }
+
+    if (
+      decoded?.token_version !== undefined &&
+      Number(decoded.token_version) !== Number(userRow.token_version || 1)
+    ) {
+      await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [
+        tokenRecord.id,
+      ]);
+      return res.status(401).json({
+        message: 'Sesi telah diperbarui karena perubahan role atau posisi. Silakan login kembali.',
+        code: 'SESSION_INVALIDATED',
       });
     }
 
@@ -424,7 +500,9 @@ async function getProfile(req, res) {
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     const [rows] = await db.query(
-      'SELECT id, nama, email, posisi, role, is_active, created_at FROM users WHERE id = ? LIMIT 1',
+      `SELECT id, nama, email, posisi, role, is_active,
+              COALESCE(token_version, 1) AS token_version, created_at
+       FROM users WHERE id = ? LIMIT 1`,
       [decoded.id]
     );
 
@@ -433,22 +511,58 @@ async function getProfile(req, res) {
       return res.status(404).json({ message: 'Profil pengguna tidak ditemukan.' });
     }
 
-    const memberships = await getUserProjectMemberships(profile.id, profile.email);
-    const effectivePosition = memberships[0]?.role_code || profile.posisi || 'Staff Proyek';
-    const effectiveRole =
-      String(profile.role || '').toLowerCase() === 'superadmin'
-        ? 'SuperAdmin'
-        : effectivePosition;
+    if (Number(profile.is_active) === 0) {
+      return res.status(403).json({
+        message: 'Akun Anda sedang dinonaktifkan.',
+        code: 'ACCOUNT_INACTIVE',
+      });
+    }
+
+    const dbTokenVersion = Number(profile.token_version || 1);
+    if (
+      decoded?.token_version !== undefined &&
+      Number(decoded.token_version) !== dbTokenVersion
+    ) {
+      return res.status(401).json({
+        message: 'Sesi Anda telah diperbarui karena perubahan role/posisi. Silakan login kembali.',
+        code: 'SESSION_INVALIDATED',
+      });
+    }
+
+    const dbRole = normalizeSystemRole(profile.role);
+    const dbPosisi = dbRole === 'super_admin' ? null : normalizePosisi(profile.posisi);
+
+    if (
+      decoded?.role !== undefined &&
+      normalizeSystemRole(decoded.role) !== dbRole
+    ) {
+      return res.status(401).json({
+        message: 'Role akun Anda telah berubah. Silakan login kembali.',
+        code: 'SESSION_INVALIDATED',
+      });
+    }
+
+    if (
+      dbRole === 'user' &&
+      decoded?.posisi !== undefined &&
+      normalizePosisi(decoded.posisi) !== dbPosisi
+    ) {
+      return res.status(401).json({
+        message: 'Posisi Anda telah diubah oleh Super Admin. Silakan login kembali.',
+        code: 'SESSION_INVALIDATED',
+      });
+    }
+
+    const userContext = await buildEnrichedUserContext(profile);
+    const pendingInvitations =
+      userContext.role === 'super_admin'
+        ? []
+        : await listPendingInvitationsForUser(profile);
 
     return res.json({
       user: {
-        id: profile.id,
-        nama: profile.nama,
-        email: profile.email,
-        posisi: effectivePosition,
-        role: effectiveRole,
-        is_active: Number(profile.is_active) !== 0,
-        memberships,
+        ...userContext,
+        pending_invitations: pendingInvitations,
         created_at: profile.created_at,
       },
     });
@@ -466,4 +580,5 @@ module.exports = {
   refresh,
   logout,
   getProfile,
+  buildEnrichedUserContext,
 };

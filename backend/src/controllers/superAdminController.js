@@ -1,23 +1,19 @@
 const db = require('../config/db');
 const {
-  ALLOWED_PROJECT_ROLES,
+  PERMISSION_CATALOG,
+  getActiveProjectRolesFromDb,
+  buildFallbackPermissionsForRole,
+  isSystemProtectedRole,
+  normalizeSystemRole,
+  normalizePosisi,
+  getPosisiDisplayLabel,
+  isValidOfficialPosisi,
+} = require('../config/permissionCatalog');
+const {
   listAllInvitationsForSuperAdmin,
   reviewInvitation,
   logActivity,
 } = require('../services/invitationService');
-
-const PERMISSION_CATALOG = [
-  { key: 'project.manage', label: 'Kelola Proyek (Tambah/Edit/Hapus)', group: 'Proyek' },
-  { key: 'building.manage', label: 'Kelola Bangunan / Zona Site', group: 'Proyek' },
-  { key: 'member.invite', label: 'Undang Anggota Tim via Email', group: 'Tim' },
-  { key: 'progress.view', label: 'Lihat Laporan Progress Harian', group: 'Progress' },
-  { key: 'progress.create', label: 'Input & Edit Progress Harian', group: 'Progress' },
-  { key: 'progress.export', label: 'Unduh / Export Laporan Progress', group: 'Progress' },
-  { key: 'mos.view', label: 'Lihat Data & Rekap MOS', group: 'Material (MOS)' },
-  { key: 'mos.manage', label: 'Input & Edit Material On Site (MOS)', group: 'Material (MOS)' },
-  { key: 'mos.export', label: 'Export Laporan MOS (Excel/PDF)', group: 'Material (MOS)' },
-  { key: 'analytics.view', label: 'Akses Dashboard Analytics', group: 'Analytics' },
-];
 
 async function getSystemOverview(req, res) {
   try {
@@ -51,7 +47,10 @@ async function getSystemOverview(req, res) {
 
     const [roleDistribution] = await db.query(
       `SELECT
-         CASE WHEN LOWER(role) = 'superadmin' THEN 'SuperAdmin' ELSE COALESCE(NULLIF(posisi, ''), 'Staff Proyek') END AS role_label,
+         CASE
+           WHEN LOWER(REPLACE(TRIM(role), ' ', '_')) IN ('superadmin', 'super_admin') THEN 'Super Admin'
+           ELSE COALESCE(NULLIF(posisi, ''), 'belum_ditentukan')
+         END AS role_label,
          COUNT(*) AS total
        FROM users
        GROUP BY role_label
@@ -120,7 +119,7 @@ async function getSystemOverview(req, res) {
           total_progress_reports: Number(progressStats?.total_progress_reports || 0),
         },
         role_distribution: roleDistribution.map((r) => ({
-          name: r.role_label,
+          name: r.role_label === 'Super Admin' ? 'Super Admin' : getPosisiDisplayLabel(r.role_label),
           value: Number(r.total || 0),
         })),
         growth_series: growthSeries,
@@ -154,11 +153,18 @@ async function getAllUsers(req, res) {
       byUser.get(m.user_id).push(m);
     }
 
-    const enriched = users.map((u) => ({
-      ...u,
-      is_active: Number(u.is_active) !== 0,
-      memberships: byUser.get(u.id) || [],
-    }));
+    const enriched = users.map((u) => {
+      const sysRole = normalizeSystemRole(u.role) === 'super_admin' ? 'super_admin' : 'user';
+      const normPosisi = sysRole === 'super_admin' ? null : normalizePosisi(u.posisi);
+      return {
+        ...u,
+        role: sysRole,
+        posisi: normPosisi,
+        posisi_label: sysRole === 'super_admin' ? 'Super Admin' : getPosisiDisplayLabel(normPosisi),
+        is_active: Number(u.is_active) !== 0,
+        memberships: byUser.get(u.id) || [],
+      };
+    });
 
     return res.json({ data: enriched });
   } catch (err) {
@@ -169,33 +175,86 @@ async function getAllUsers(req, res) {
 
 async function updateUserRole(req, res) {
   const targetUserId = Number(req.params.id);
-  const nextSystemRole = req.body?.role !== undefined ? String(req.body.role).trim() : null;
-  const nextPosisi = req.body?.posisi !== undefined ? String(req.body.posisi).trim() : null;
+  const rawSystemRole = req.body?.role !== undefined ? String(req.body.role).trim() : null;
+  const rawPosisi = req.body?.posisi !== undefined ? req.body.posisi : undefined;
   const nextActive = req.body?.is_active !== undefined ? Boolean(req.body.is_active) : null;
+  const projectId = req.body?.project_id ? Number(req.body.project_id) : null;
 
   if (!targetUserId) {
     return res.status(400).json({ message: 'ID pengguna tidak valid.' });
   }
 
-  if (nextSystemRole && !['user', 'SuperAdmin'].includes(nextSystemRole)) {
-    return res.status(400).json({ message: 'Role sistem tidak valid.' });
-  }
-
-  if (nextPosisi && !ALLOWED_PROJECT_ROLES.includes(nextPosisi)) {
-    return res.status(400).json({ message: 'Posisi/role operasional tidak valid.' });
+  let nextSystemRole = null;
+  if (rawSystemRole !== null) {
+    const normalizedRole = normalizeSystemRole(rawSystemRole);
+    if (!['user', 'super_admin'].includes(normalizedRole)) {
+      return res.status(400).json({
+        message: 'Role sistem tidak valid. Hanya menerima "super_admin" atau "user".',
+      });
+    }
+    nextSystemRole = normalizedRole;
   }
 
   if (targetUserId === Number(req.user.id) && nextActive === false) {
     return res.status(400).json({ message: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
   }
 
+  const conn = await db.getConnection();
   try {
-    const [existingRows] = await db.query(
-      'SELECT id, role, posisi, is_active FROM users WHERE id = ? LIMIT 1',
+    await conn.beginTransaction();
+
+    const [existingRows] = await conn.query(
+      `SELECT id, nama, email, role, posisi, is_active,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? LIMIT 1 FOR UPDATE`,
       [targetUserId]
     );
     if (!existingRows.length) {
+      await conn.rollback();
       return res.status(404).json({ message: 'Pengguna tidak ditemukan.' });
+    }
+
+    const targetUser = existingRows[0];
+    const currentSysRole = normalizeSystemRole(targetUser.role) === 'super_admin' ? 'super_admin' : 'user';
+    const resultingSysRole = nextSystemRole || currentSysRole;
+
+    // Lindungi agar sistem tidak kehilangan satu-satunya super_admin aktif
+    const isDemotingOrDisabling =
+      currentSysRole === 'super_admin' &&
+      ((nextSystemRole && nextSystemRole !== 'super_admin') || nextActive === false);
+
+    if (isDemotingOrDisabling) {
+      const [[saCount]] = await conn.query(
+        `SELECT COUNT(*) AS cnt
+         FROM users
+         WHERE LOWER(REPLACE(TRIM(role), ' ', '_')) IN ('superadmin', 'super_admin')
+           AND is_active = 1`
+      );
+      if (Number(saCount?.cnt || 0) <= 1) {
+        await conn.rollback();
+        return res.status(400).json({
+          message: 'Tidak dapat menurunkan atau menonaktifkan Super Admin terakhir yang aktif.',
+        });
+      }
+    }
+
+    let resolvedPosisi = undefined;
+    if (resultingSysRole === 'super_admin') {
+      // super_admin tidak menggunakan atribut posisi
+      resolvedPosisi = null;
+    } else if (rawPosisi !== undefined) {
+      if (rawPosisi === null || String(rawPosisi).trim() === '') {
+        resolvedPosisi = null;
+      } else {
+        const check = await isValidOfficialPosisi(rawPosisi);
+        if (!check.valid) {
+          await conn.rollback();
+          return res.status(400).json({
+            message: `Posisi "${rawPosisi}" tidak valid atau tidak aktif pada konfigurasi sistem.`,
+          });
+        }
+        resolvedPosisi = check.posisi;
+      }
     }
 
     const updates = [];
@@ -205,21 +264,77 @@ async function updateUserRole(req, res) {
       updates.push('role = ?');
       values.push(nextSystemRole);
     }
-    if (nextPosisi !== null) {
+    if (resolvedPosisi !== undefined) {
       updates.push('posisi = ?');
-      values.push(nextPosisi);
+      values.push(resolvedPosisi);
     }
     if (nextActive !== null) {
       updates.push('is_active = ?');
       values.push(nextActive ? 1 : 0);
     }
 
-    if (!updates.length) {
+    if (!updates.length && !projectId) {
+      await conn.rollback();
       return res.status(400).json({ message: 'Tidak ada perubahan yang dikirim.' });
     }
 
+    // Selalu naikkan token_version saat role/posisi/status diubah agar token lama langsung tidak berlaku
+    updates.push('token_version = COALESCE(token_version, 1) + 1');
+
     values.push(targetUserId);
-    await db.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, values);
+    await conn.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, values);
+
+    // Cabut semua refresh token aktif milik pengguna tersebut
+    await conn.query(
+      'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+      [targetUserId]
+    ).catch(() => {});
+
+    // Sinkronkan posisi di keanggotaan proyek agar hak akses proyek langsung mengikuti posisi terbaru
+    if (resultingSysRole === 'user' && resolvedPosisi !== undefined) {
+      if (projectId && resolvedPosisi) {
+        await conn.query(
+          `INSERT INTO project_members (project_id, user_id, role_code, status)
+           VALUES (?, ?, ?, 'active')
+           ON DUPLICATE KEY UPDATE role_code = VALUES(role_code), status = 'active'`,
+          [projectId, targetUserId, getPosisiDisplayLabel(resolvedPosisi)]
+        );
+      } else if (!projectId) {
+        if (resolvedPosisi === null) {
+          await conn.query(
+            `UPDATE project_members SET status = 'inactive' WHERE user_id = ?`,
+            [targetUserId]
+          ).catch(() => {});
+          await conn.query(
+            `UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`,
+            [targetUserId]
+          ).catch(() => {});
+        } else {
+          const nextLabel = getPosisiDisplayLabel(resolvedPosisi);
+          await conn.query(
+            `UPDATE project_members SET role_code = ? WHERE user_id = ? AND status = 'active'`,
+            [nextLabel, targetUserId]
+          ).catch(() => {});
+          await conn.query(
+            `UPDATE proyek_anggota SET role_proyek = ? WHERE user_id = ? AND status IN ('active', 'accepted')`,
+            [nextLabel, targetUserId]
+          ).catch(() => {});
+        }
+      }
+    }
+
+    const [updatedRows] = await conn.query(
+      `SELECT id, nama, email, role, posisi, is_active,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? LIMIT 1`,
+      [targetUserId]
+    );
+    const updatedRow = updatedRows[0];
+    const finalRole =
+      normalizeSystemRole(updatedRow.role) === 'super_admin' ? 'super_admin' : 'user';
+    const finalPosisi = finalRole === 'super_admin' ? null : normalizePosisi(updatedRow.posisi);
+
+    await conn.commit();
 
     await logActivity(db, {
       actorUserId: req.user.id,
@@ -227,14 +342,34 @@ async function updateUserRole(req, res) {
       action: 'USER_ROLE_UPDATED',
       entityType: 'users',
       entityId: targetUserId,
-      details: { role: nextSystemRole, posisi: nextPosisi, is_active: nextActive },
+      projectId,
+      details: {
+        role: finalRole,
+        posisi: finalPosisi,
+        is_active: Number(updatedRow.is_active) !== 0,
+      },
       ipAddress: req.ip,
     });
 
-    return res.json({ message: 'Role/status pengguna berhasil diperbarui.' });
+    return res.json({
+      message: 'Role dan posisi pengguna berhasil diperbarui dan sesi lama diinvalidasi.',
+      data: {
+        id: updatedRow.id,
+        nama: updatedRow.nama,
+        email: updatedRow.email,
+        role: finalRole,
+        posisi: finalPosisi,
+        posisi_label: finalRole === 'super_admin' ? 'Super Admin' : getPosisiDisplayLabel(finalPosisi),
+        is_active: Number(updatedRow.is_active) !== 0,
+        token_version: Number(updatedRow.token_version || 1),
+      },
+    });
   } catch (err) {
+    await conn.rollback().catch(() => {});
     console.error('SuperAdmin updateUserRole error:', err);
-    return res.status(500).json({ message: 'Gagal memperbarui role pengguna.' });
+    return res.status(500).json({ message: 'Gagal memperbarui role dan posisi pengguna.' });
+  } finally {
+    conn.release();
   }
 }
 
@@ -293,11 +428,8 @@ async function reviewInvitationRequest(req, res) {
 
 async function getPermissionsMatrix(req, res) {
   try {
-    const [roleRows] = await db.query(
-      'SELECT role_name FROM project_roles WHERE is_active = 1 ORDER BY id ASC'
-    );
-    const roles =
-      roleRows.length > 0 ? roleRows.map((r) => r.role_name) : ALLOWED_PROJECT_ROLES;
+    const activeRoles = await getActiveProjectRolesFromDb({ includeSuperAdmin: false });
+    const roles = activeRoles.map((r) => r.role_name);
 
     const [permRows] = await db.query(
       'SELECT role_name, permission_key, is_allowed FROM role_permissions'
@@ -305,17 +437,15 @@ async function getPermissionsMatrix(req, res) {
 
     const matrix = {};
     roles.forEach((roleName) => {
-      matrix[roleName] = {};
-      PERMISSION_CATALOG.forEach((p) => {
-        matrix[roleName][p.key] = false;
-      });
+      matrix[roleName] = buildFallbackPermissionsForRole(roleName);
     });
 
     permRows.forEach((row) => {
-      if (!matrix[row.role_name]) {
-        matrix[row.role_name] = {};
-      }
-      matrix[row.role_name][row.permission_key] = Number(row.is_allowed) === 1;
+      const matchedRole = roles.find(
+        (r) => r.toLowerCase() === String(row.role_name || '').toLowerCase()
+      );
+      if (!matchedRole) return;
+      matrix[matchedRole][row.permission_key] = Number(row.is_allowed) === 1;
     });
 
     return res.json({
@@ -339,7 +469,22 @@ async function updateRolePermissions(req, res) {
     return res.status(400).json({ message: 'Nama role dan daftar permission wajib disertakan.' });
   }
 
+  if (roleName.toLowerCase() === 'superadmin') {
+    return res.status(403).json({
+      message: 'Hak akses SuperAdmin bersifat penuh dan dilindungi oleh sistem.',
+    });
+  }
+
   try {
+    const [roleRows] = await db.query(
+      'SELECT role_name FROM project_roles WHERE LOWER(role_name) = LOWER(?) LIMIT 1',
+      [roleName]
+    );
+    const canonicalRoleName = roleRows?.[0]?.role_name || roleName;
+    if (isSystemProtectedRole(canonicalRoleName) && permissions['project.manage'] === false) {
+      // Tetap boleh diatur selain mencabut akses inti, atau peringatan
+    }
+
     const validKeys = new Set(PERMISSION_CATALOG.map((p) => p.key));
     const entries = Object.entries(permissions).filter(([k]) => validKeys.has(k));
 
@@ -348,7 +493,7 @@ async function updateRolePermissions(req, res) {
         `INSERT INTO role_permissions (role_name, permission_key, is_allowed)
          VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE is_allowed = VALUES(is_allowed)`,
-        [roleName, permKey, allowed ? 1 : 0]
+        [canonicalRoleName, permKey, allowed ? 1 : 0]
       );
     }
 
@@ -357,11 +502,11 @@ async function updateRolePermissions(req, res) {
       actorRole: req.user.role,
       action: 'ROLE_PERMISSIONS_UPDATED',
       entityType: 'role_permissions',
-      details: { role_name: roleName, updated_count: entries.length },
+      details: { role_name: canonicalRoleName, updated_count: entries.length },
       ipAddress: req.ip,
     });
 
-    return res.json({ message: `Permission untuk role "${roleName}" berhasil disimpan.` });
+    return res.json({ message: `Permission untuk role "${canonicalRoleName}" berhasil disimpan.` });
   } catch (err) {
     console.error('SuperAdmin updateRolePermissions error:', err);
     return res.status(500).json({ message: 'Gagal menyimpan konfigurasi permission.' });
