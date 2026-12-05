@@ -35,13 +35,19 @@ export default function InvitationModal({
         setFeedback({ type: '', text: '' });
         try {
             const res = await apiClient.post(`/api/invitations/${inv.id}/accept`);
-            if (res.data?.user) {
+            const nextToken = res.data?.accessToken || res.data?.token;
+            if (res.data?.user || nextToken) {
                 const current = getStoredUser() || {};
                 setAuthSession({
-                    user: {
-                        ...current,
-                        ...res.data.user,
-                    },
+                    ...(nextToken ? { accessToken: nextToken } : {}),
+                    ...(res.data?.user
+                        ? {
+                              user: {
+                                  ...current,
+                                  ...res.data.user,
+                              },
+                          }
+                        : {}),
                 });
             }
             setFeedback({

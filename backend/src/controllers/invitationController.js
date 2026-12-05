@@ -4,7 +4,7 @@ const {
   acceptInvitationByUser,
   rejectInvitationByUser,
 } = require('../services/invitationService');
-const { buildEnrichedUserContext } = require('./authController');
+const { issueAuthSession } = require('./authController');
 
 async function getMyPendingInvitations(req, res) {
   try {
@@ -25,16 +25,25 @@ async function acceptMyInvitation(req, res) {
     });
 
     const [userRows] = await db.query(
-      'SELECT id, nama, email, posisi, role, is_active FROM users WHERE id = ? LIMIT 1',
+      `SELECT id, nama, email, posisi, role, is_active,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
       [req.user.id]
     );
-    const updatedUser = userRows?.[0]
-      ? await buildEnrichedUserContext(userRows[0], result.project_id)
-      : null;
+    if (!userRows?.length) {
+      return res.status(404).json({ message: 'Pengguna tidak ditemukan.' });
+    }
 
-    return res.json({
-      ...result,
-      user: updatedUser,
+    return issueAuthSession(req, res, userRows[0], 200, {
+      preferredProjectId: result.project_id,
+      message: result.message,
+      extraFields: {
+        invitation_id: result.invitation_id,
+        project_id: result.project_id,
+        nama_proyek: result.nama_proyek,
+        role_code: result.role_code,
+        status: result.status,
+      },
     });
   } catch (err) {
     if (err.status) {

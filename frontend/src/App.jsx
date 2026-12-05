@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -98,6 +98,11 @@ function AuthAndRoleGuard({
     };
   }, [location.pathname]);
 
+  const handleUserUpdated = useCallback((updatedUser) => {
+    setAuthSession({ user: updatedUser });
+    setAuthState({ status: 'authenticated', user: updatedUser });
+  }, []);
+
   if (authState.status === 'checking') {
     return (
       <div className="min-h-screen bg-[#070c16] text-slate-300 flex items-center justify-center text-sm">
@@ -159,10 +164,7 @@ function AuthAndRoleGuard({
   }
 
   if (typeof renderWithUser === 'function') {
-    return renderWithUser(verifiedUser, (updatedUser) => {
-      setAuthSession({ user: updatedUser });
-      setAuthState({ status: 'authenticated', user: updatedUser });
-    });
+    return renderWithUser(verifiedUser, handleUserUpdated);
   }
 
   return children;

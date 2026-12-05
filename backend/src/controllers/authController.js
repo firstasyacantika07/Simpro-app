@@ -158,6 +158,7 @@ async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayloa
   res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions(req));
 
   return res.status(statusCode).json({
+    ...(extraPayload.extraFields || {}),
     message: extraPayload.message || 'Autentikasi berhasil.',
     accessToken,
     token: accessToken,
@@ -586,4 +587,5 @@ module.exports = {
   logout,
   getProfile,
   buildEnrichedUserContext,
+  issueAuthSession,
 };
