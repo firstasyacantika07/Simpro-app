@@ -39,6 +39,12 @@ async function ensureSchema() {
       'ALTER TABLE users ADD COLUMN token_version INT NOT NULL DEFAULT 1 AFTER is_active'
     ).catch(() => {});
 
+    await ensureColumn(
+      'users',
+      'deleted_at',
+      'ALTER TABLE users ADD COLUMN deleted_at DATETIME NULL DEFAULT NULL AFTER is_active'
+    ).catch(() => {});
+
     // Normalisasi nilai users.role -> 'super_admin' | 'user'
     await db.query(`
       UPDATE users

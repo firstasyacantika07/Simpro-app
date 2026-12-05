@@ -84,7 +84,11 @@ const ACTION_LABELS = {
     USER_LOGIN: { label: 'Login Pengguna', tone: 'bg-blue-500/15 text-blue-300' },
     USER_REGISTERED: { label: 'Registrasi Akun Baru', tone: 'bg-emerald-500/15 text-emerald-300' },
     USER_REGISTERED_VIA_INVITATION: { label: 'Registrasi via Undangan', tone: 'bg-emerald-500/15 text-emerald-300' },
+    USER_CREATED: { label: 'Akun Pengguna Dibuat', tone: 'bg-emerald-500/15 text-emerald-300' },
+    USER_UPDATED: { label: 'Data Pengguna Diperbarui', tone: 'bg-amber-500/15 text-amber-300' },
     USER_ROLE_UPDATED: { label: 'Perubahan Role Pengguna', tone: 'bg-purple-500/15 text-purple-300' },
+    USER_SOFT_DELETED: { label: 'Akun Diarsipkan (Soft Delete)', tone: 'bg-rose-500/15 text-rose-300' },
+    USER_DELETED: { label: 'Akun Dihapus Permanen', tone: 'bg-rose-500/15 text-rose-300' },
     PROJECT_CREATED: { label: 'Proyek Baru Dibuat', tone: 'bg-emerald-500/15 text-emerald-300' },
     PROJECT_ROLE_CREATED: { label: 'Role Baru Ditambahkan', tone: 'bg-blue-500/15 text-blue-300' },
     PROJECT_ROLE_UPDATED: { label: 'Role Diperbarui', tone: 'bg-amber-500/15 text-amber-300' },
@@ -114,10 +118,12 @@ export function getActivityActionMeta(action) {
 }
 
 const DETAIL_FIELD_LABELS = {
+    nama: 'Nama Lengkap',
     email: 'Email',
     invited_email: 'Email Undangan',
     role: 'Role Sistem',
     posisi: 'Posisi / Role',
+    relations_total: 'Total Relasi Data',
     role_code: 'Role Proyek',
     requested_role_code: 'Role Ditawarkan',
     approved_role_code: 'Role Ditetapkan',

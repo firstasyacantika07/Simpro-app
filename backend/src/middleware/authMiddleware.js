@@ -35,7 +35,7 @@ async function authenticateToken(req, res, next) {
     try {
         const decoded = verifyAccessToken(token);
         const [rows] = await db.query(
-            `SELECT id, nama, email, posisi, role, is_active,
+            `SELECT id, nama, email, posisi, role, is_active, deleted_at,
                     COALESCE(token_version, 1) AS token_version
              FROM users
              WHERE id = ?
@@ -44,9 +44,9 @@ async function authenticateToken(req, res, next) {
         );
 
         const dbUser = rows?.[0];
-        if (!dbUser) {
+        if (!dbUser || dbUser.deleted_at) {
             return res.status(401).json({
-                message: 'Pengguna tidak ditemukan.',
+                message: 'Pengguna tidak ditemukan atau telah dihapus.',
                 code: 'USER_NOT_FOUND',
             });
         }

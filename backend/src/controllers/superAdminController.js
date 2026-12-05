@@ -1,3 +1,4 @@
+const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const {
   PERMISSION_CATALOG,
@@ -12,8 +13,114 @@ const {
 const {
   listAllInvitationsForSuperAdmin,
   reviewInvitation,
+  linkPendingInvitationsToNewUser,
   logActivity,
 } = require('../services/invitationService');
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function syncUserProjectMemberships(
+  conn,
+  targetUserId,
+  resultingSysRole,
+  resolvedPosisi,
+  projectId = null
+) {
+  if (resultingSysRole !== 'user' || resolvedPosisi === undefined) return;
+
+  if (projectId && resolvedPosisi) {
+    await conn.query(
+      `INSERT INTO project_members (project_id, user_id, role_code, status)
+       VALUES (?, ?, ?, 'active')
+       ON DUPLICATE KEY UPDATE role_code = VALUES(role_code), status = 'active'`,
+      [projectId, targetUserId, getPosisiDisplayLabel(resolvedPosisi)]
+    );
+    return;
+  }
+
+  if (!projectId) {
+    if (resolvedPosisi === null) {
+      await conn
+        .query(`UPDATE project_members SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
+        .catch(() => {});
+      await conn
+        .query(`UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
+        .catch(() => {});
+    } else {
+      const nextLabel = getPosisiDisplayLabel(resolvedPosisi);
+      await conn
+        .query(`UPDATE project_members SET role_code = ? WHERE user_id = ? AND status = 'active'`, [
+          nextLabel,
+          targetUserId,
+        ])
+        .catch(() => {});
+      await conn
+        .query(
+          `UPDATE proyek_anggota SET role_proyek = ? WHERE user_id = ? AND status IN ('active', 'accepted')`,
+          [nextLabel, targetUserId]
+        )
+        .catch(() => {});
+    }
+  }
+}
+
+async function inspectUserRelations(connOrDb, targetUser) {
+  const userId = Number(targetUser.id);
+  const email = String(targetUser.email || '').trim().toLowerCase();
+
+  const [[proyekRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM proyek WHERE created_by = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[pmRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM project_members WHERE user_id = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[paRow]] = await connOrDb
+    .query(
+      'SELECT COUNT(*) AS cnt FROM proyek_anggota WHERE user_id = ? OR LOWER(email) = LOWER(?)',
+      [userId, email]
+    )
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[invRow]] = await connOrDb
+    .query(
+      `SELECT COUNT(*) AS cnt FROM project_invitations
+       WHERE invited_by = ? OR invited_user_id = ? OR reviewed_by = ? OR LOWER(invited_email) = LOWER(?)`,
+      [userId, userId, userId, email]
+    )
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[progRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM progress_harian WHERE created_by = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[revRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM progress_revisions WHERE revised_by = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[logRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM activity_logs WHERE actor_user_id = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const [[cmsRow]] = await connOrDb
+    .query('SELECT COUNT(*) AS cnt FROM site_contents WHERE updated_by = ?', [userId])
+    .catch(() => [[{ cnt: 0 }]]);
+
+  const projects = Number(proyekRow?.cnt || 0) + Number(pmRow?.cnt || 0) + Number(paRow?.cnt || 0);
+  const invitations = Number(invRow?.cnt || 0);
+  const reports = Number(progRow?.cnt || 0) + Number(revRow?.cnt || 0);
+  const activities = Number(logRow?.cnt || 0) + Number(cmsRow?.cnt || 0);
+  const total = projects + invitations + reports + activities;
+
+  return {
+    projects,
+    invitations,
+    reports,
+    activities,
+    total,
+  };
+}
 
 async function getSystemOverview(req, res) {
   try {
@@ -22,7 +129,8 @@ async function getSystemOverview(req, res) {
          COUNT(*) AS total_users,
          SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_users,
          SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS inactive_users
-       FROM users`
+       FROM users
+       WHERE deleted_at IS NULL`
     );
 
     const [[projectStats]] = await db.query(
@@ -53,6 +161,7 @@ async function getSystemOverview(req, res) {
          END AS role_label,
          COUNT(*) AS total
        FROM users
+       WHERE deleted_at IS NULL
        GROUP BY role_label
        ORDER BY total DESC`
     );
@@ -60,7 +169,7 @@ async function getSystemOverview(req, res) {
     const [userGrowth] = await db.query(
       `SELECT DATE_FORMAT(created_at, '%Y-%m') AS bulan, COUNT(*) AS pengguna
        FROM users
-       WHERE created_at IS NOT NULL
+       WHERE deleted_at IS NULL AND created_at IS NOT NULL
        GROUP BY bulan
        ORDER BY bulan ASC
        LIMIT 12`
@@ -134,10 +243,68 @@ async function getSystemOverview(req, res) {
 
 async function getAllUsers(req, res) {
   try {
+    const search = String(req.query?.search || '').trim();
+    const roleFilter = String(req.query?.role || '').trim();
+    const posisiFilter = String(req.query?.posisi || '').trim();
+    const statusFilter = String(req.query?.status || '').trim().toLowerCase();
+    const hasPagination = req.query?.page !== undefined || req.query?.limit !== undefined;
+    const page = Math.max(Number(req.query?.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query?.limit) || 20, 1), 200);
+    const offset = (page - 1) * limit;
+
+    const conditions = ['deleted_at IS NULL'];
+    const params = [];
+
+    if (search) {
+      const escaped = `%${search.replace(/[!%_]/g, '!$&')}%`;
+      conditions.push(`(LOWER(nama) LIKE LOWER(?) ESCAPE '!' OR LOWER(email) LIKE LOWER(?) ESCAPE '!' OR LOWER(COALESCE(posisi, '')) LIKE LOWER(?) ESCAPE '!')`);
+      params.push(escaped, escaped, escaped);
+    }
+
+    if (roleFilter && roleFilter !== 'ALL') {
+      const normRole = normalizeSystemRole(roleFilter);
+      if (['super_admin', 'user'].includes(normRole)) {
+        conditions.push('role = ?');
+        params.push(normRole);
+      }
+    }
+
+    if (posisiFilter && posisiFilter !== 'ALL') {
+      if (posisiFilter === 'unassigned') {
+        conditions.push(`(role = 'user' AND (posisi IS NULL OR TRIM(posisi) = ''))`);
+      } else {
+        const normPos = normalizePosisi(posisiFilter);
+        if (normPos) {
+          conditions.push('posisi = ?');
+          params.push(normPos);
+        }
+      }
+    }
+
+    if (statusFilter === 'active' || statusFilter === 'aktif' || statusFilter === '1') {
+      conditions.push('is_active = 1');
+    } else if (statusFilter === 'inactive' || statusFilter === 'nonaktif' || statusFilter === '0') {
+      conditions.push('is_active = 0');
+    }
+
+    const whereSql = `WHERE ${conditions.join(' AND ')}`;
+
+    const [[countRow]] = await db.query(
+      `SELECT COUNT(*) AS total FROM users ${whereSql}`,
+      params
+    );
+    const total = Number(countRow?.total || 0);
+
+    const limitSql = hasPagination ? 'LIMIT ? OFFSET ?' : '';
+    const queryParams = hasPagination ? [...params, limit, offset] : params;
+
     const [users] = await db.query(
       `SELECT id, nama, email, posisi, role, is_active, created_at, updated_at
        FROM users
-       ORDER BY id DESC`
+       ${whereSql}
+       ORDER BY id DESC
+       ${limitSql}`,
+      queryParams
     );
 
     const [members] = await db.query(
@@ -157,19 +324,545 @@ async function getAllUsers(req, res) {
       const sysRole = normalizeSystemRole(u.role) === 'super_admin' ? 'super_admin' : 'user';
       const normPosisi = sysRole === 'super_admin' ? null : normalizePosisi(u.posisi);
       return {
-        ...u,
+        id: u.id,
+        nama: u.nama,
+        email: u.email,
         role: sysRole,
         posisi: normPosisi,
         posisi_label: sysRole === 'super_admin' ? 'Super Admin' : getPosisiDisplayLabel(normPosisi),
         is_active: Number(u.is_active) !== 0,
+        created_at: u.created_at,
+        updated_at: u.updated_at,
         memberships: byUser.get(u.id) || [],
       };
     });
 
-    return res.json({ data: enriched });
+    return res.json({
+      data: enriched,
+      pagination: {
+        total,
+        page: hasPagination ? page : 1,
+        limit: hasPagination ? limit : total || enriched.length,
+        total_pages: hasPagination ? Math.max(Math.ceil(total / limit), 1) : 1,
+      },
+    });
   } catch (err) {
     console.error('SuperAdmin getAllUsers error:', err);
     return res.status(500).json({ message: 'Gagal memuat daftar pengguna.' });
+  }
+}
+
+async function createUser(req, res) {
+  const nama = String(req.body?.nama || '').trim();
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const rawRole = req.body?.role !== undefined ? String(req.body.role).trim() : 'user';
+  const rawPosisi = req.body?.posisi !== undefined ? req.body.posisi : null;
+  const isActive = req.body?.is_active !== undefined ? Boolean(req.body.is_active) : true;
+
+  if (nama.length < 2) {
+    return res.status(400).json({ field: 'nama', message: 'Nama lengkap minimal 2 karakter.' });
+  }
+  if (!email || !EMAIL_REGEX.test(email)) {
+    return res.status(400).json({ field: 'email', message: 'Format email tidak valid.' });
+  }
+  if (!password || password.length < 6) {
+    return res.status(400).json({ field: 'password', message: 'Password minimal 6 karakter.' });
+  }
+
+  const normalizedRole = normalizeSystemRole(rawRole);
+  if (!['user', 'super_admin'].includes(normalizedRole)) {
+    return res.status(400).json({
+      field: 'role',
+      message: 'Role sistem tidak valid. Hanya menerima "super_admin" atau "user".',
+    });
+  }
+
+  let resolvedPosisi = null;
+  if (normalizedRole === 'user') {
+    if (rawPosisi === null || String(rawPosisi).trim() === '') {
+      return res.status(400).json({
+        field: 'posisi',
+        message: 'Posisi wajib dipilih untuk akun dengan role user.',
+      });
+    }
+    const check = await isValidOfficialPosisi(rawPosisi);
+    if (!check.valid) {
+      return res.status(400).json({
+        field: 'posisi',
+        message: `Posisi "${rawPosisi}" tidak valid atau tidak aktif pada konfigurasi sistem.`,
+      });
+    }
+    resolvedPosisi = check.posisi;
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [dupRows] = await conn.query(
+      'SELECT id, deleted_at FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+      [email]
+    );
+    if (dupRows.length > 0) {
+      await conn.rollback();
+      const isSoftDeleted = Boolean(dupRows[0].deleted_at);
+      return res.status(409).json({
+        field: 'email',
+        message: isSoftDeleted
+          ? 'Email ini pernah terdaftar dan berada di arsip akun terhapus. Gunakan email lain.'
+          : 'Email sudah terdaftar. Gunakan email lain.',
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const [insertRes] = await conn.query(
+      `INSERT INTO users (nama, email, password, role, posisi, is_active, token_version)
+       VALUES (?, ?, ?, ?, ?, ?, 1)`,
+      [nama, email, hashedPassword, normalizedRole, resolvedPosisi, isActive ? 1 : 0]
+    );
+
+    const createdId = insertRes.insertId;
+    const createdRow = {
+      id: createdId,
+      nama,
+      email,
+      role: normalizedRole,
+      posisi: resolvedPosisi,
+      is_active: isActive ? 1 : 0,
+    };
+
+    if (normalizedRole === 'user') {
+      await linkPendingInvitationsToNewUser(conn, createdRow).catch(() => {});
+    }
+
+    const [[fetched]] = await conn.query(
+      `SELECT id, nama, email, role, posisi, is_active, created_at, updated_at
+       FROM users WHERE id = ? LIMIT 1`,
+      [createdId]
+    );
+
+    await conn.commit();
+
+    await logActivity(db, {
+      actorUserId: req.user.id,
+      actorRole: req.user.role,
+      action: 'USER_CREATED',
+      entityType: 'users',
+      entityId: createdId,
+      details: {
+        nama,
+        email,
+        role: normalizedRole,
+        posisi: resolvedPosisi,
+        is_active: isActive,
+      },
+      ipAddress: req.ip,
+    });
+
+    return res.status(201).json({
+      message: `Akun pengguna ${nama} berhasil dibuat.`,
+      data: {
+        id: fetched.id,
+        nama: fetched.nama,
+        email: fetched.email,
+        role: normalizedRole,
+        posisi: resolvedPosisi,
+        posisi_label:
+          normalizedRole === 'super_admin' ? 'Super Admin' : getPosisiDisplayLabel(resolvedPosisi),
+        is_active: Number(fetched.is_active) !== 0,
+        created_at: fetched.created_at,
+        updated_at: fetched.updated_at,
+        memberships: [],
+      },
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('SuperAdmin createUser error:', err);
+    return res.status(500).json({ message: 'Gagal membuat akun pengguna.' });
+  } finally {
+    conn.release();
+  }
+}
+
+async function updateUser(req, res) {
+  const targetUserId = Number(req.params.id);
+  if (!targetUserId) {
+    return res.status(400).json({ message: 'ID pengguna tidak valid.' });
+  }
+
+  const rawNama = req.body?.nama !== undefined ? String(req.body.nama).trim() : undefined;
+  const rawEmail = req.body?.email !== undefined ? String(req.body.email).trim().toLowerCase() : undefined;
+  const rawPassword = req.body?.password !== undefined ? String(req.body.password) : undefined;
+  const rawRole = req.body?.role !== undefined ? String(req.body.role).trim() : undefined;
+  const rawPosisi = req.body?.posisi !== undefined ? req.body.posisi : undefined;
+  const nextActive = req.body?.is_active !== undefined ? Boolean(req.body.is_active) : undefined;
+
+  if (rawNama !== undefined && rawNama.length < 2) {
+    return res.status(400).json({ field: 'nama', message: 'Nama lengkap minimal 2 karakter.' });
+  }
+  if (rawEmail !== undefined && (!rawEmail || !EMAIL_REGEX.test(rawEmail))) {
+    return res.status(400).json({ field: 'email', message: 'Format email tidak valid.' });
+  }
+  if (rawPassword !== undefined && rawPassword !== '' && rawPassword.length < 6) {
+    return res.status(400).json({ field: 'password', message: 'Password baru minimal 6 karakter.' });
+  }
+
+  let nextSystemRole = undefined;
+  if (rawRole !== undefined) {
+    const normalizedRole = normalizeSystemRole(rawRole);
+    if (!['user', 'super_admin'].includes(normalizedRole)) {
+      return res.status(400).json({
+        field: 'role',
+        message: 'Role sistem tidak valid. Hanya menerima "super_admin" atau "user".',
+      });
+    }
+    nextSystemRole = normalizedRole;
+  }
+
+  if (targetUserId === Number(req.user.id) && nextActive === false) {
+    return res.status(400).json({ message: 'Anda tidak dapat menonaktifkan akun Anda sendiri.' });
+  }
+  if (
+    targetUserId === Number(req.user.id) &&
+    nextSystemRole !== undefined &&
+    nextSystemRole !== 'super_admin'
+  ) {
+    return res.status(400).json({ message: 'Anda tidak dapat menurunkan role Super Admin milik Anda sendiri.' });
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [existingRows] = await conn.query(
+      `SELECT id, nama, email, role, posisi, is_active, deleted_at,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? LIMIT 1 FOR UPDATE`,
+      [targetUserId]
+    );
+    if (!existingRows.length || existingRows[0].deleted_at) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Pengguna tidak ditemukan.' });
+    }
+
+    const targetUser = existingRows[0];
+    const currentSysRole = normalizeSystemRole(targetUser.role) === 'super_admin' ? 'super_admin' : 'user';
+    const resultingSysRole = nextSystemRole || currentSysRole;
+
+    const isDemotingOrDisabling =
+      currentSysRole === 'super_admin' &&
+      ((nextSystemRole && nextSystemRole !== 'super_admin') || nextActive === false);
+
+    if (isDemotingOrDisabling) {
+      const [[saCount]] = await conn.query(
+        `SELECT COUNT(*) AS cnt
+         FROM users
+         WHERE LOWER(REPLACE(TRIM(role), ' ', '_')) IN ('superadmin', 'super_admin')
+           AND is_active = 1
+           AND deleted_at IS NULL`
+      );
+      if (Number(saCount?.cnt || 0) <= 1) {
+        await conn.rollback();
+        return res.status(400).json({
+          message: 'Tidak dapat menurunkan atau menonaktifkan Super Admin terakhir yang aktif.',
+        });
+      }
+    }
+
+    if (rawEmail !== undefined && rawEmail !== String(targetUser.email || '').toLowerCase()) {
+      const [dupRows] = await conn.query(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? LIMIT 1',
+        [rawEmail, targetUserId]
+      );
+      if (dupRows.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({
+          field: 'email',
+          message: 'Email baru sudah digunakan oleh akun pengguna lain.',
+        });
+      }
+    }
+
+    let resolvedPosisi = undefined;
+    if (resultingSysRole === 'super_admin') {
+      resolvedPosisi = null;
+    } else if (rawPosisi !== undefined) {
+      if (rawPosisi === null || String(rawPosisi).trim() === '') {
+        resolvedPosisi = null;
+      } else {
+        const check = await isValidOfficialPosisi(rawPosisi);
+        if (!check.valid) {
+          await conn.rollback();
+          return res.status(400).json({
+            message: `Posisi "${rawPosisi}" tidak valid atau tidak aktif pada konfigurasi sistem.`,
+          });
+        }
+        resolvedPosisi = check.posisi;
+      }
+    }
+
+    const updates = [];
+    const values = [];
+
+    if (rawNama !== undefined) {
+      updates.push('nama = ?');
+      values.push(rawNama);
+    }
+    if (rawEmail !== undefined) {
+      updates.push('email = ?');
+      values.push(rawEmail);
+    }
+    if (rawPassword !== undefined && rawPassword !== '') {
+      const hashed = await bcrypt.hash(rawPassword, 10);
+      updates.push('password = ?');
+      values.push(hashed);
+    }
+    if (nextSystemRole !== undefined) {
+      updates.push('role = ?');
+      values.push(nextSystemRole);
+    }
+    if (resolvedPosisi !== undefined) {
+      updates.push('posisi = ?');
+      values.push(resolvedPosisi);
+    }
+    if (nextActive !== undefined) {
+      updates.push('is_active = ?');
+      values.push(nextActive ? 1 : 0);
+    }
+
+    if (!updates.length) {
+      await conn.rollback();
+      return res.status(400).json({ message: 'Tidak ada perubahan data yang dikirim.' });
+    }
+
+    updates.push('token_version = COALESCE(token_version, 1) + 1');
+    values.push(targetUserId);
+
+    await conn.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, values);
+
+    await conn
+      .query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL', [
+        targetUserId,
+      ])
+      .catch(() => {});
+
+    await syncUserProjectMemberships(conn, targetUserId, resultingSysRole, resolvedPosisi, null);
+
+    const [updatedRows] = await conn.query(
+      `SELECT id, nama, email, role, posisi, is_active, created_at, updated_at,
+              COALESCE(token_version, 1) AS token_version
+       FROM users WHERE id = ? LIMIT 1`,
+      [targetUserId]
+    );
+    const updatedRow = updatedRows[0];
+    const finalRole =
+      normalizeSystemRole(updatedRow.role) === 'super_admin' ? 'super_admin' : 'user';
+    const finalPosisi = finalRole === 'super_admin' ? null : normalizePosisi(updatedRow.posisi);
+
+    await conn.commit();
+
+    await logActivity(db, {
+      actorUserId: req.user.id,
+      actorRole: req.user.role,
+      action: 'USER_UPDATED',
+      entityType: 'users',
+      entityId: targetUserId,
+      details: {
+        nama: updatedRow.nama,
+        email: updatedRow.email,
+        role: finalRole,
+        posisi: finalPosisi,
+        is_active: Number(updatedRow.is_active) !== 0,
+      },
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      message: `Data pengguna ${updatedRow.nama} berhasil diperbarui.`,
+      data: {
+        id: updatedRow.id,
+        nama: updatedRow.nama,
+        email: updatedRow.email,
+        role: finalRole,
+        posisi: finalPosisi,
+        posisi_label: finalRole === 'super_admin' ? 'Super Admin' : getPosisiDisplayLabel(finalPosisi),
+        is_active: Number(updatedRow.is_active) !== 0,
+        created_at: updatedRow.created_at,
+        updated_at: updatedRow.updated_at,
+        token_version: Number(updatedRow.token_version || 1),
+      },
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('SuperAdmin updateUser error:', err);
+    return res.status(500).json({ message: 'Gagal memperbarui data pengguna.' });
+  } finally {
+    conn.release();
+  }
+}
+
+async function getUserRelations(req, res) {
+  const targetUserId = Number(req.params.id);
+  if (!targetUserId) {
+    return res.status(400).json({ message: 'ID pengguna tidak valid.' });
+  }
+
+  try {
+    const [rows] = await db.query(
+      'SELECT id, nama, email, role, posisi, is_active, deleted_at FROM users WHERE id = ? LIMIT 1',
+      [targetUserId]
+    );
+    if (!rows.length || rows[0].deleted_at) {
+      return res.status(404).json({ message: 'Pengguna tidak ditemukan.' });
+    }
+
+    const relations = await inspectUserRelations(db, rows[0]);
+    return res.json({
+      data: {
+        user: {
+          id: rows[0].id,
+          nama: rows[0].nama,
+          email: rows[0].email,
+          role: normalizeSystemRole(rows[0].role),
+          posisi: normalizePosisi(rows[0].posisi),
+        },
+        relations,
+        recommended_mode: relations.total > 0 ? 'soft_delete' : 'hard_delete',
+      },
+    });
+  } catch (err) {
+    console.error('SuperAdmin getUserRelations error:', err);
+    return res.status(500).json({ message: 'Gagal memeriksa relasi pengguna.' });
+  }
+}
+
+async function deleteUser(req, res) {
+  const targetUserId = Number(req.params.id);
+  const requestedMode = String(req.query?.mode || req.body?.mode || '').trim().toLowerCase();
+
+  if (!targetUserId) {
+    return res.status(400).json({ message: 'ID pengguna tidak valid.' });
+  }
+  if (targetUserId === Number(req.user.id)) {
+    return res.status(400).json({ message: 'Anda tidak dapat menghapus akun Anda sendiri.' });
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [rows] = await conn.query(
+      'SELECT id, nama, email, role, posisi, is_active, deleted_at FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+      [targetUserId]
+    );
+    if (!rows.length || rows[0].deleted_at) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Pengguna tidak ditemukan atau sudah dihapus.' });
+    }
+
+    const targetUser = rows[0];
+    const sysRole = normalizeSystemRole(targetUser.role);
+    if (sysRole === 'super_admin' && Number(targetUser.is_active) !== 0) {
+      const [[saCount]] = await conn.query(
+        `SELECT COUNT(*) AS cnt
+         FROM users
+         WHERE LOWER(REPLACE(TRIM(role), ' ', '_')) IN ('superadmin', 'super_admin')
+           AND is_active = 1
+           AND deleted_at IS NULL`
+      );
+      if (Number(saCount?.cnt || 0) <= 1) {
+        await conn.rollback();
+        return res.status(400).json({
+          message: 'Tidak dapat menghapus Super Admin terakhir yang aktif.',
+        });
+      }
+    }
+
+    const relations = await inspectUserRelations(conn, targetUser);
+    const useSoftDelete = relations.total > 0 || requestedMode === 'soft';
+
+    await conn
+      .query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL', [
+        targetUserId,
+      ])
+      .catch(() => {});
+
+    if (useSoftDelete) {
+      await conn.query(
+        `UPDATE users
+         SET deleted_at = NOW(), is_active = 0, token_version = COALESCE(token_version, 1) + 1
+         WHERE id = ?`,
+        [targetUserId]
+      );
+      await conn
+        .query(`UPDATE project_members SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
+        .catch(() => {});
+      await conn
+        .query(`UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
+        .catch(() => {});
+      await conn
+        .query(
+          `UPDATE project_invitations
+           SET status = 'Cancelled', cancelled_at = NOW()
+           WHERE status = 'Pending' AND (invited_user_id = ? OR LOWER(invited_email) = LOWER(?))`,
+          [targetUserId, targetUser.email]
+        )
+        .catch(() => {});
+
+      await conn.commit();
+
+      await logActivity(db, {
+        actorUserId: req.user.id,
+        actorRole: req.user.role,
+        action: 'USER_SOFT_DELETED',
+        entityType: 'users',
+        entityId: targetUserId,
+        details: {
+          nama: targetUser.nama,
+          email: targetUser.email,
+          relations_total: relations.total,
+        },
+        ipAddress: req.ip,
+      });
+
+      return res.json({
+        message: `Akun ${targetUser.nama} memiliki ${relations.total} relasi data dan dinonaktifkan melalui soft delete agar riwayat tetap terjaga.`,
+        mode: 'soft_delete',
+        data: { id: targetUserId, relations },
+      });
+    }
+
+    await conn.query('DELETE FROM notifications WHERE user_id = ?', [targetUserId]).catch(() => {});
+    await conn.query('DELETE FROM refresh_tokens WHERE user_id = ?', [targetUserId]).catch(() => {});
+    await conn.query('DELETE FROM users WHERE id = ?', [targetUserId]);
+
+    await conn.commit();
+
+    await logActivity(db, {
+      actorUserId: req.user.id,
+      actorRole: req.user.role,
+      action: 'USER_DELETED',
+      entityType: 'users',
+      entityId: targetUserId,
+      details: {
+        nama: targetUser.nama,
+        email: targetUser.email,
+      },
+      ipAddress: req.ip,
+    });
+
+    return res.json({
+      message: `Akun ${targetUser.nama} berhasil dihapus permanen.`,
+      mode: 'hard_delete',
+      data: { id: targetUserId, relations },
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('SuperAdmin deleteUser error:', err);
+    return res.status(500).json({ message: 'Gagal menghapus akun pengguna.' });
+  } finally {
+    conn.release();
   }
 }
 
@@ -204,12 +897,12 @@ async function updateUserRole(req, res) {
     await conn.beginTransaction();
 
     const [existingRows] = await conn.query(
-      `SELECT id, nama, email, role, posisi, is_active,
+      `SELECT id, nama, email, role, posisi, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version
        FROM users WHERE id = ? LIMIT 1 FOR UPDATE`,
       [targetUserId]
     );
-    if (!existingRows.length) {
+    if (!existingRows.length || existingRows[0].deleted_at) {
       await conn.rollback();
       return res.status(404).json({ message: 'Pengguna tidak ditemukan.' });
     }
@@ -228,7 +921,8 @@ async function updateUserRole(req, res) {
         `SELECT COUNT(*) AS cnt
          FROM users
          WHERE LOWER(REPLACE(TRIM(role), ' ', '_')) IN ('superadmin', 'super_admin')
-           AND is_active = 1`
+           AND is_active = 1
+           AND deleted_at IS NULL`
       );
       if (Number(saCount?.cnt || 0) <= 1) {
         await conn.rollback();
@@ -291,37 +985,7 @@ async function updateUserRole(req, res) {
     ).catch(() => {});
 
     // Sinkronkan posisi di keanggotaan proyek agar hak akses proyek langsung mengikuti posisi terbaru
-    if (resultingSysRole === 'user' && resolvedPosisi !== undefined) {
-      if (projectId && resolvedPosisi) {
-        await conn.query(
-          `INSERT INTO project_members (project_id, user_id, role_code, status)
-           VALUES (?, ?, ?, 'active')
-           ON DUPLICATE KEY UPDATE role_code = VALUES(role_code), status = 'active'`,
-          [projectId, targetUserId, getPosisiDisplayLabel(resolvedPosisi)]
-        );
-      } else if (!projectId) {
-        if (resolvedPosisi === null) {
-          await conn.query(
-            `UPDATE project_members SET status = 'inactive' WHERE user_id = ?`,
-            [targetUserId]
-          ).catch(() => {});
-          await conn.query(
-            `UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`,
-            [targetUserId]
-          ).catch(() => {});
-        } else {
-          const nextLabel = getPosisiDisplayLabel(resolvedPosisi);
-          await conn.query(
-            `UPDATE project_members SET role_code = ? WHERE user_id = ? AND status = 'active'`,
-            [nextLabel, targetUserId]
-          ).catch(() => {});
-          await conn.query(
-            `UPDATE proyek_anggota SET role_proyek = ? WHERE user_id = ? AND status IN ('active', 'accepted')`,
-            [nextLabel, targetUserId]
-          ).catch(() => {});
-        }
-      }
-    }
+    await syncUserProjectMemberships(conn, targetUserId, resultingSysRole, resolvedPosisi, projectId);
 
     const [updatedRows] = await conn.query(
       `SELECT id, nama, email, role, posisi, is_active,
@@ -589,7 +1253,11 @@ async function getActivityLogs(req, res) {
 module.exports = {
   getSystemOverview,
   getAllUsers,
+  createUser,
+  updateUser,
   updateUserRole,
+  getUserRelations,
+  deleteUser,
   getAllProjects,
   getInvitations,
   reviewInvitationRequest,

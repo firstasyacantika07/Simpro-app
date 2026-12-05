@@ -15,6 +15,7 @@ const superAdminRoutes = require('./routes/superAdminRoutes');
 const superAdminRoleRoutes = require('./routes/superAdminRoleRoutes');
 const logistikRoutes = require('./routes/logistikRoutes');
 const invitationRoutes = require('./routes/invitationRoutes');
+const userRoutes = require('./routes/userRoutes');
 
 
 const app = express();
@@ -50,6 +51,9 @@ app.use('/api/auth', authRoutes);
 
 // Endpoint undangan & notifikasi pengguna
 app.use('/api/invitations', invitationRoutes);
+
+// Endpoint pencarian pengguna (autocomplete undangan)
+app.use('/api/users', authenticateToken, userRoutes);
 
 // Endpoint SuperAdmin
 app.use('/api/superadmin', superAdminRoutes);

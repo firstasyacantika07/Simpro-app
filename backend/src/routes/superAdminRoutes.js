@@ -8,7 +8,11 @@ router.use(authenticateToken, requireSuperAdmin);
 
 router.get('/overview', superAdminController.getSystemOverview);
 router.get('/users', superAdminController.getAllUsers);
+router.post('/users', superAdminController.createUser);
+router.put('/users/:id', superAdminController.updateUser);
 router.patch('/users/:id/role', superAdminController.updateUserRole);
+router.get('/users/:id/relations', superAdminController.getUserRelations);
+router.delete('/users/:id', superAdminController.deleteUser);
 router.get('/projects', superAdminController.getAllProjects);
 router.get('/invitations', superAdminController.getInvitations);
 router.post('/invitations/:id/review', superAdminController.reviewInvitationRequest);

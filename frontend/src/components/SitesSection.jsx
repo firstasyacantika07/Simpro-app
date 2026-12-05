@@ -12,10 +12,10 @@ import {
     Upload,
     UserPlus,
     Users,
-    Mail,
     Layers,
 } from 'lucide-react';
 import apiClient, { extractArray } from '../api/axiosClient';
+import UserAutocompleteInput from './UserAutocompleteInput';
 
 const DEFAULT_SITE_IMAGE = '/foto.jpg';
 
@@ -421,17 +421,24 @@ export default function SitesSection({ user, onDataChanged, onOpenProgress }) {
 
     const handleInviteSubmit = async (e) => {
         e.preventDefault();
-        if (!inviteSite || !inviteEmail.trim()) return;
+        const targetEmail = inviteEmail.trim();
+        if (!inviteSite || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+            setInviteFeedback({
+                type: 'error',
+                message: 'Pilih akun dari daftar rekomendasi atau masukkan alamat email yang valid.',
+            });
+            return;
+        }
 
         setInviteSubmitting(true);
         setInviteFeedback(null);
 
+        const roleToSend = inviteRole.trim() || 'Staff Proyek';
         try {
             const res = await apiClient.post(`/api/proyek/${inviteSite.id}/invite`, {
-                email: inviteEmail.trim(),
-                ...(inviteRole.trim()
-                    ? { role_proyek: inviteRole.trim(), role_code: inviteRole.trim() }
-                    : {}),
+                email: targetEmail,
+                role_proyek: roleToSend,
+                role_code: roleToSend,
             });
 
             setInviteFeedback({
@@ -1001,19 +1008,15 @@ export default function SitesSection({ user, onDataChanged, onOpenProgress }) {
                         <form onSubmit={handleInviteSubmit} className="space-y-4">
                             <div>
                                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                                    Email Anggota Tim *
+                                    Nama atau Email Anggota Tim *
                                 </label>
-                                <div className="relative">
-                                    <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                                    <input
-                                        type="email"
-                                        required
-                                        placeholder="contoh: anggota@perusahaan.com"
-                                        className="w-full bg-[#131c2e] border border-slate-700/80 text-slate-100 placeholder-slate-500 rounded-xl pl-10 pr-3.5 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                                        value={inviteEmail}
-                                        onChange={(e) => setInviteEmail(e.target.value)}
-                                    />
-                                </div>
+                                <UserAutocompleteInput
+                                    value={inviteEmail}
+                                    projectId={inviteSite.id}
+                                    placeholder="Ketik nama atau email pengguna..."
+                                    inputClassName="py-2.5 text-sm"
+                                    onChange={(val) => setInviteEmail(val)}
+                                />
                             </div>
 
                             <div>

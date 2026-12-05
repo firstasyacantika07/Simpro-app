@@ -17,7 +17,6 @@ import {
     RefreshCw,
     Send,
     Ban,
-    Search,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -36,6 +35,7 @@ import autoTable from 'jspdf-autotable';
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import UserAutocompleteInput from '../../components/UserAutocompleteInput';
 import { formatDateId, getInvitationStatusMeta } from '../../utils/formatters';
 
 const FALLBACK_INVITE_ROLES = [
@@ -80,10 +80,10 @@ export default function ProjectManagerPages({ section = 'overview' }) {
 
     // Form undangan email
     const [inviteEmail, setInviteEmail] = useState('');
+    const [selectedInviteUser, setSelectedInviteUser] = useState(null);
     const [inviteRole, setInviteRole] = useState('QS (Quantity Surveyor)');
     const [inviteRoles, setInviteRoles] = useState(FALLBACK_INVITE_ROLES);
     const [emailCheckResult, setEmailCheckResult] = useState(null);
-    const [checkingEmail, setCheckingEmail] = useState(false);
     const [sendingInvite, setSendingInvite] = useState(false);
     const [busyInviteId, setBusyInviteId] = useState(null);
 
@@ -280,7 +280,6 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             setEmailCheckResult(null);
             return;
         }
-        setCheckingEmail(true);
         try {
             const res = await apiClient.get(
                 `/api/proyek/${projectId}/check-email?email=${encodeURIComponent(clean)}`
@@ -288,22 +287,28 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             setEmailCheckResult(res.data?.data || null);
         } catch {
             setEmailCheckResult(null);
-        } finally {
-            setCheckingEmail(false);
         }
     };
 
     const handleSendInvitation = async (e) => {
         e.preventDefault();
-        if (!inviteEmail.trim()) return;
+        const targetEmail = inviteEmail.trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+            setFeedback({
+                type: 'error',
+                text: 'Pilih akun dari daftar rekomendasi atau masukkan alamat email yang valid.',
+            });
+            return;
+        }
         setSendingInvite(true);
         setFeedback({ type: '', text: '' });
         try {
             const res = await apiClient.post(`/api/proyek/${projectId}/invite`, {
-                invited_email: inviteEmail.trim(),
+                invited_email: targetEmail,
                 requested_role_code: inviteRole,
             });
             setInviteEmail('');
+            setSelectedInviteUser(null);
             setEmailCheckResult(null);
             setFeedback({
                 type: 'success',
@@ -827,31 +832,24 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
                                 <div className="md:col-span-5">
                                     <label className="block text-xs text-slate-400 mb-1">
-                                        Email Calon Anggota *
+                                        Nama atau Email Calon Anggota *
                                     </label>
-                                    <div className="flex gap-2">
-                                        <input
-                                            type="email"
-                                            required
-                                            value={inviteEmail}
-                                            onChange={(e) => {
-                                                setInviteEmail(e.target.value);
-                                                setEmailCheckResult(null);
-                                            }}
-                                            placeholder="nama.anggota@domain.com"
-                                            className="flex-1 bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => handleCheckEmail(inviteEmail)}
-                                            disabled={checkingEmail || !inviteEmail.trim()}
-                                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
-                                            title="Periksa apakah email sudah terdaftar"
-                                        >
-                                            <Search className="w-3.5 h-3.5" />
-                                            <span>{checkingEmail ? '...' : 'Cek'}</span>
-                                        </button>
-                                    </div>
+                                    <UserAutocompleteInput
+                                        value={inviteEmail}
+                                        projectId={projectId}
+                                        placeholder="Ketik nama atau email pengguna..."
+                                        onChange={(nextVal) => {
+                                            setInviteEmail(nextVal);
+                                            setSelectedInviteUser(null);
+                                            setEmailCheckResult(null);
+                                        }}
+                                        onSelectUser={(pickedUser) => {
+                                            setSelectedInviteUser(pickedUser);
+                                            if (pickedUser?.email) {
+                                                handleCheckEmail(pickedUser.email);
+                                            }
+                                        }}
+                                    />
                                 </div>
                                 <div className="md:col-span-4">
                                     <label className="block text-xs text-slate-400 mb-1">
@@ -886,6 +884,12 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                     </button>
                                 </div>
                             </div>
+
+                            {selectedInviteUser && !emailCheckResult && (
+                                <div className="px-3.5 py-2 rounded-xl text-xs border bg-emerald-500/10 border-emerald-500/30 text-emerald-300">
+                                    Akun dipilih: <strong>{selectedInviteUser.nama}</strong> ({selectedInviteUser.email})
+                                </div>
+                            )}
 
                             {emailCheckResult && (
                                 <div

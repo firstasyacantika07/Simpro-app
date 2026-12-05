@@ -264,7 +264,10 @@ async function checkInviteEmailStatus(projectId, rawEmail) {
     await expireStaleInvitations(db);
 
     const [userRows] = await db.query(
-        'SELECT id, nama, email, posisi, is_active FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+        `SELECT id, nama, email, role, posisi, is_active
+         FROM users
+         WHERE LOWER(email) = LOWER(?) AND deleted_at IS NULL
+         LIMIT 1`,
         [email]
     );
     const existingUser = userRows?.[0] || null;
@@ -276,7 +279,13 @@ async function checkInviteEmailStatus(projectId, rawEmail) {
              WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
             [Number(projectId), existingUser.id]
         );
-        alreadyMember = memberRows.length > 0;
+        const [legacyMemberRows] = await db.query(
+            `SELECT id FROM proyek_anggota
+             WHERE proyek_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?))
+               AND status IN ('active', 'accepted') LIMIT 1`,
+            [Number(projectId), existingUser.id, email]
+        );
+        alreadyMember = memberRows.length > 0 || legacyMemberRows.length > 0;
     }
 
     const [pendingRows] = await db.query(
@@ -295,6 +304,7 @@ async function checkInviteEmailStatus(projectId, rawEmail) {
                   id: existingUser.id,
                   nama: existingUser.nama,
                   email: existingUser.email,
+                  role: existingUser.role,
                   is_active: Number(existingUser.is_active) !== 0,
               }
             : null,
@@ -333,6 +343,19 @@ async function createInvitationRequest({ user, projectId, invitedEmail, requeste
     assertRoleWithinInviterAuthority(user, inviterProjectRole, roleCode);
 
     const emailCheck = await checkInviteEmailStatus(projectId, email);
+    if (emailCheck.existing_user && !emailCheck.existing_user.is_active) {
+        const err = new Error(`Akun pengguna ${email} sedang nonaktif dan tidak dapat diundang.`);
+        err.status = 400;
+        throw err;
+    }
+    if (
+        emailCheck.existing_user &&
+        ['superadmin', 'super_admin'].includes(normalizeRole(emailCheck.existing_user.role).replace(/\s+/g, '_'))
+    ) {
+        const err = new Error('Akun Super Admin tidak dapat diundang sebagai anggota proyek.');
+        err.status = 400;
+        throw err;
+    }
     if (emailCheck.already_member) {
         const err = new Error(`Pengguna ${email} sudah menjadi anggota aktif pada proyek ini.`);
         err.status = 409;
@@ -1044,6 +1067,7 @@ module.exports = {
     getActiveProjectRoles,
     resolveCanonicalRole,
     resolveCanonicalRoleFromDb,
+    assertPmOwnsProject,
     expireStaleInvitations,
     checkInviteEmailStatus,
     createInvitationRequest,

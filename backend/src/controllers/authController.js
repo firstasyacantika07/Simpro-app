@@ -187,7 +187,7 @@ async function login(req, res) {
 
   try {
     const [rows] = await db.query(
-      `SELECT id, nama, email, password, posisi, role, is_active,
+      `SELECT id, nama, email, password, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version
        FROM users
        WHERE LOWER(email) = LOWER(?) OR LOWER(nama) = LOWER(?)
@@ -203,6 +203,11 @@ async function login(req, res) {
     }
 
     const userRow = rows[0];
+    if (userRow.deleted_at) {
+      return res.status(403).json({
+        message: 'Akun Anda telah dihapus atau dinonaktifkan permanen oleh Super Admin.',
+      });
+    }
     if (Number(userRow.is_active) === 0) {
       return res.status(403).json({
         message: 'Akun Anda sedang dinonaktifkan.',
@@ -428,14 +433,14 @@ async function refresh(req, res) {
 
     const userId = decoded?.id || tokenRecord.user_id;
     const [userRows] = await db.query(
-      `SELECT id, nama, email, posisi, role, is_active,
+      `SELECT id, nama, email, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version
        FROM users WHERE id = ? LIMIT 1`,
       [userId]
     );
 
     const userRow = userRows?.[0];
-    if (!userRow || Number(userRow.is_active) === 0) {
+    if (!userRow || userRow.deleted_at || Number(userRow.is_active) === 0) {
       return res.status(401).json({
         message: 'Pengguna tidak ditemukan atau tidak aktif.',
       });
@@ -500,14 +505,14 @@ async function getProfile(req, res) {
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     const [rows] = await db.query(
-      `SELECT id, nama, email, posisi, role, is_active,
+      `SELECT id, nama, email, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [decoded.id]
     );
 
     const profile = rows?.[0];
-    if (!profile) {
+    if (!profile || profile.deleted_at) {
       return res.status(404).json({ message: 'Profil pengguna tidak ditemukan.' });
     }
 

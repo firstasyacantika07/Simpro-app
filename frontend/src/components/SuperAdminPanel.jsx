@@ -19,6 +19,9 @@ import {
     Lock,
     Ban,
     UserPlus,
+    AlertTriangle,
+    ChevronLeft,
+    ChevronRight,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -36,6 +39,7 @@ import {
     Legend,
 } from 'recharts';
 import AppSidebar from './AppSidebar';
+import UserFormModal from './UserFormModal';
 import apiClient, { logoutRequest } from '../api/axiosClient';
 import {
     formatDateId,
@@ -99,9 +103,42 @@ export default function SuperAdminPanel({ currentUser }) {
     const [loading, setLoading] = useState(false);
     const [feedback, setFeedback] = useState({ type: '', text: '' });
 
-    // Filter state
+    // Filter & Pagination state for User Management
     const [userSearch, setUserSearch] = useState('');
     const [userRoleFilter, setUserRoleFilter] = useState('ALL');
+    const [userPosisiFilter, setUserPosisiFilter] = useState('ALL');
+    const [userStatusFilter, setUserStatusFilter] = useState('ALL');
+    const [userPage, setUserPage] = useState(1);
+    const [userLimit, setUserLimit] = useState(10);
+    const [userPagination, setUserPagination] = useState({
+        total: 0,
+        page: 1,
+        limit: 10,
+        total_pages: 1,
+    });
+    const [usersLoading, setUsersLoading] = useState(false);
+
+    // User Create / Edit Modal state
+    const [userModalOpen, setUserModalOpen] = useState(false);
+    const [userModalMode, setUserModalMode] = useState('create');
+    const [editingUserId, setEditingUserId] = useState(null);
+    const [userForm, setUserForm] = useState({
+        nama: '',
+        email: '',
+        role: 'user',
+        posisi: '',
+        is_active: true,
+    });
+    const [userModalError, setUserModalError] = useState('');
+    const [userModalFieldError, setUserModalFieldError] = useState(null);
+    const [userSaving, setUserSaving] = useState(false);
+
+    // User Delete Confirmation Modal state
+    const [deleteUserTarget, setDeleteUserTarget] = useState(null);
+    const [deleteUserRelations, setDeleteUserRelations] = useState(null);
+    const [loadingRelations, setLoadingRelations] = useState(false);
+    const [deletingUser, setDeletingUser] = useState(false);
+
     const [mosProjectFilter, setMosProjectFilter] = useState('ALL');
 
     // Invitation filter/cancel state
@@ -133,15 +170,40 @@ export default function SuperAdminPanel({ currentUser }) {
     const [contentDrafts, setContentDrafts] = useState({});
     const [savingContentKey, setSavingContentKey] = useState('');
 
+    const loadUsers = useCallback(async () => {
+        setUsersLoading(true);
+        try {
+            const params = new URLSearchParams();
+            if (userSearch.trim()) params.set('search', userSearch.trim());
+            if (userRoleFilter !== 'ALL') params.set('role', userRoleFilter);
+            if (userPosisiFilter !== 'ALL') params.set('posisi', userPosisiFilter);
+            if (userStatusFilter !== 'ALL') params.set('status', userStatusFilter);
+            params.set('page', String(userPage));
+            params.set('limit', String(userLimit));
+
+            const usrRes = await apiClient.get(`/api/superadmin/users?${params.toString()}`);
+            setUsers(usrRes.data?.data || []);
+            if (usrRes.data?.pagination) {
+                setUserPagination(usrRes.data.pagination);
+            }
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal memuat daftar pengguna.',
+            });
+        } finally {
+            setUsersLoading(false);
+        }
+    }, [userSearch, userRoleFilter, userPosisiFilter, userStatusFilter, userPage, userLimit]);
+
     const loadData = useCallback(async () => {
         setLoading(true);
         setFeedback({ type: '', text: '' });
         try {
-            const [ovRes, invRes, usrRes, prjRes, logRes, rolesRes, permRes, cmsRes] =
+            const [ovRes, invRes, prjRes, logRes, rolesRes, permRes, cmsRes] =
                 await Promise.all([
                     apiClient.get('/api/superadmin/overview').catch(() => ({ data: { data: null } })),
                     apiClient.get('/api/superadmin/invitations'),
-                    apiClient.get('/api/superadmin/users'),
                     apiClient.get('/api/superadmin/projects'),
                     apiClient.get('/api/superadmin/activity-logs?limit=150'),
                     apiClient.get('/api/superadmin/roles').catch(() => ({ data: { data: [] } })),
@@ -153,7 +215,6 @@ export default function SuperAdminPanel({ currentUser }) {
 
             if (ovRes.data?.data) setOverview(ovRes.data.data);
             setInvitations(invRes.data?.data || []);
-            setUsers(usrRes.data?.data || []);
             setProjects(prjRes.data?.data || []);
             setLogs(logRes.data?.data || []);
             setRoles(rolesRes.data?.data || []);
@@ -171,6 +232,7 @@ export default function SuperAdminPanel({ currentUser }) {
                 };
             });
             setContentDrafts(drafts);
+            await loadUsers();
         } catch (err) {
             setFeedback({
                 type: 'error',
@@ -179,11 +241,18 @@ export default function SuperAdminPanel({ currentUser }) {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [loadUsers]);
 
     useEffect(() => {
         loadData();
     }, [loadData]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            loadUsers();
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [loadUsers]);
 
     const handleLogout = async () => {
         await logoutRequest();
@@ -216,23 +285,117 @@ export default function SuperAdminPanel({ currentUser }) {
         return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
     }, [roles]);
 
-    const filteredUsers = useMemo(() => {
-        const q = userSearch.trim().toLowerCase();
-        return users.filter((u) => {
-            const sysRole = normalizeSystemRole(u.role);
-            const userPos = normalizePosisiKey(u.posisi);
-            const matchSearch =
-                !q ||
-                String(u.nama || '').toLowerCase().includes(q) ||
-                String(u.email || '').toLowerCase().includes(q) ||
-                String(u.posisi_label || u.posisi || '').toLowerCase().includes(q);
-            const matchRole =
-                userRoleFilter === 'ALL' ||
-                (userRoleFilter === 'super_admin' && sysRole === 'super_admin') ||
-                userPos === normalizePosisiKey(userRoleFilter);
-            return matchSearch && matchRole;
+    const openCreateUserModal = () => {
+        setUserModalMode('create');
+        setEditingUserId(null);
+        setUserForm({
+            nama: '',
+            email: '',
+            role: 'user',
+            posisi: '',
+            is_active: true,
         });
-    }, [users, userSearch, userRoleFilter]);
+        setUserModalError('');
+        setUserModalFieldError(null);
+        setUserModalOpen(true);
+    };
+
+    const openEditUserModal = (u) => {
+        const sysRole = normalizeSystemRole(u.role) === 'super_admin' ? 'super_admin' : 'user';
+        setUserModalMode('edit');
+        setEditingUserId(u.id);
+        setUserForm({
+            nama: u.nama || '',
+            email: u.email || '',
+            role: sysRole,
+            posisi: sysRole === 'super_admin' ? '' : normalizePosisiKey(u.posisi) || '',
+            is_active: Boolean(u.is_active),
+        });
+        setUserModalError('');
+        setUserModalFieldError(null);
+        setUserModalOpen(true);
+    };
+
+    const handleUserModalSubmit = async (formPayload) => {
+        setUserModalError('');
+        setUserModalFieldError(null);
+        setUserSaving(true);
+        try {
+            const payload = {
+                nama: formPayload.nama,
+                email: formPayload.email,
+                role: formPayload.role,
+                posisi: formPayload.role === 'super_admin' ? null : formPayload.posisi || null,
+                is_active: Boolean(formPayload.is_active),
+            };
+            if (userModalMode === 'create' || (formPayload.password && formPayload.password.trim() !== '')) {
+                payload.password = formPayload.password;
+            }
+
+            let res;
+            if (userModalMode === 'create') {
+                res = await apiClient.post('/api/superadmin/users', payload);
+            } else {
+                res = await apiClient.put(`/api/superadmin/users/${editingUserId}`, payload);
+            }
+
+            setUserModalOpen(false);
+            setFeedback({
+                type: 'success',
+                text: res.data?.message || 'Data pengguna berhasil disimpan.',
+            });
+            await loadData();
+        } catch (err) {
+            const msg = err?.response?.data?.message || 'Gagal menyimpan data pengguna.';
+            const field = err?.response?.data?.field || null;
+            setUserModalError(msg);
+            setUserModalFieldError(field ? { field, message: msg } : null);
+        } finally {
+            setUserSaving(false);
+        }
+    };
+
+    const openDeleteUserModal = async (u) => {
+        setDeleteUserTarget(u);
+        setDeleteUserRelations(null);
+        setLoadingRelations(true);
+        try {
+            const res = await apiClient.get(`/api/superadmin/users/${u.id}/relations`);
+            setDeleteUserRelations(res.data?.data || null);
+        } catch (err) {
+            setDeleteUserRelations({
+                relations: { projects: 0, invitations: 0, reports: 0, activities: 0, total: 0 },
+                recommended_mode: 'soft_delete',
+                error: err?.response?.data?.message || 'Gagal memuat detail relasi.',
+            });
+        } finally {
+            setLoadingRelations(false);
+        }
+    };
+
+    const handleConfirmDeleteUser = async () => {
+        if (!deleteUserTarget) return;
+        setDeletingUser(true);
+        setFeedback({ type: '', text: '' });
+        try {
+            const res = await apiClient.delete(`/api/superadmin/users/${deleteUserTarget.id}`);
+            setDeleteUserTarget(null);
+            setDeleteUserRelations(null);
+            setFeedback({
+                type: 'success',
+                text: res.data?.message || 'Akun pengguna berhasil diproses.',
+            });
+            await loadData();
+        } catch (err) {
+            setFeedback({
+                type: 'error',
+                text: err?.response?.data?.message || 'Gagal menghapus akun pengguna.',
+            });
+            setDeleteUserTarget(null);
+        } finally {
+            setDeletingUser(false);
+        }
+    };
 
     const filteredCrossMos = useMemo(() => {
         const list = overview?.cross_project_mos || [];
@@ -869,158 +1032,304 @@ export default function SuperAdminPanel({ currentUser }) {
                     </div>
                 )}
 
-                {/* TAB 3: USER MANAGEMENT */}
+                {/* TAB 3: USER MANAGEMENT (FULL CRUD) */}
                 {activeTab === 'users' && (
                     <div className="space-y-4">
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                            <div className="relative flex-1 min-w-[220px]">
-                                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                                <input
-                                    type="text"
-                                    value={userSearch}
-                                    onChange={(e) => setUserSearch(e.target.value)}
-                                    placeholder="Cari nama, email, atau posisi pengguna..."
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-10 pr-3.5 py-2 text-xs text-white"
-                                />
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <h2 className="text-sm font-semibold text-white">
+                                        Manajemen Akun Pengguna
+                                    </h2>
+                                    <p className="text-xs text-slate-400">
+                                        Kelola pembuatan akun baru, pembaruan data, role, posisi pekerjaan, status aktif, dan penghapusan aman.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={openCreateUserModal}
+                                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer shrink-0"
+                                >
+                                    <Plus className="w-4 h-4" />
+                                    <span>Tambah Pengguna</span>
+                                </button>
                             </div>
-                            <select
-                                value={userRoleFilter}
-                                onChange={(e) => setUserRoleFilter(e.target.value)}
-                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                            >
-                                <option value="ALL">Semua Role & Posisi ({users.length})</option>
-                                <option value="super_admin">super_admin (Super Admin)</option>
-                                {posisiSelectOptions.map((opt) => (
-                                    <option key={opt.code} value={opt.code}>
-                                        {opt.label} ({opt.code})
-                                    </option>
-                                ))}
-                            </select>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-2.5 items-center">
+                                <div className="relative xl:col-span-5">
+                                    <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                        type="text"
+                                        value={userSearch}
+                                        onChange={(e) => {
+                                            setUserSearch(e.target.value);
+                                            setUserPage(1);
+                                        }}
+                                        placeholder="Cari nama atau email pengguna..."
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-10 pr-3.5 py-2 text-xs text-white"
+                                    />
+                                </div>
+                                <select
+                                    value={userRoleFilter}
+                                    onChange={(e) => {
+                                        setUserRoleFilter(e.target.value);
+                                        setUserPage(1);
+                                    }}
+                                    className="xl:col-span-2 bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                >
+                                    <option value="ALL">Semua Role</option>
+                                    <option value="super_admin">super_admin</option>
+                                    <option value="user">user</option>
+                                </select>
+                                <select
+                                    value={userPosisiFilter}
+                                    onChange={(e) => {
+                                        setUserPosisiFilter(e.target.value);
+                                        setUserPage(1);
+                                    }}
+                                    className="xl:col-span-3 bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                >
+                                    <option value="ALL">Semua Posisi</option>
+                                    <option value="unassigned">Belum Ditentukan</option>
+                                    {posisiSelectOptions.map((opt) => (
+                                        <option key={opt.code} value={opt.code}>
+                                            {opt.label} ({opt.code})
+                                        </option>
+                                    ))}
+                                </select>
+                                <select
+                                    value={userStatusFilter}
+                                    onChange={(e) => {
+                                        setUserStatusFilter(e.target.value);
+                                        setUserPage(1);
+                                    }}
+                                    className="xl:col-span-2 bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                >
+                                    <option value="ALL">Semua Status</option>
+                                    <option value="active">Aktif</option>
+                                    <option value="inactive">Nonaktif</option>
+                                </select>
+                            </div>
                         </div>
 
                         <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
                             <table className="w-full text-left text-xs text-slate-300">
                                 <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                     <tr>
-                                        <th className="px-3 py-3">Nama</th>
-                                        <th className="px-3 py-3">Email</th>
-                                        <th className="px-3 py-3">Role (Kategori)</th>
+                                        <th className="px-3 py-3 min-w-[150px]">Nama</th>
+                                        <th className="px-4 py-3 min-w-[260px]">Email</th>
+                                        <th className="px-3 py-3">Role</th>
                                         <th className="px-3 py-3">Posisi Pekerjaan</th>
                                         <th className="px-3 py-3">Proyek Aktif</th>
-                                        <th className="px-3 py-3">Status Akun</th>
+                                        <th className="px-3 py-3">Status</th>
+                                        <th className="px-3 py-3">Tgl Registrasi</th>
+                                        <th className="px-3 py-3 text-right">Aksi</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredUsers.map((u) => {
-                                        const sysRole =
-                                            normalizeSystemRole(u.role) === 'super_admin'
-                                                ? 'super_admin'
-                                                : 'user';
-                                        const userPos = normalizePosisiKey(u.posisi) || '';
-                                        return (
-                                            <tr key={u.id}>
-                                                <td className="px-3 py-3 font-medium text-white">{u.nama}</td>
-                                                <td className="px-3 py-3 break-all">{u.email}</td>
-                                                <td className="px-3 py-3">
-                                                    <select
-                                                        value={sysRole}
-                                                        onChange={(e) =>
-                                                            handleUserRoleChange(
-                                                                u.id,
-                                                                e.target.value,
-                                                                e.target.value === 'super_admin' ? null : undefined,
-                                                                undefined
-                                                            )
-                                                        }
-                                                        className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
-                                                    >
-                                                        <option value="user">user</option>
-                                                        <option value="super_admin">super_admin</option>
-                                                    </select>
-                                                </td>
-                                                <td className="px-3 py-3">
-                                                    {sysRole === 'super_admin' ? (
-                                                        <span className="text-[11px] italic text-slate-500">
-                                                            Tidak diperlukan (super_admin)
-                                                        </span>
-                                                    ) : (
+                                    {usersLoading && users.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                                Memuat daftar pengguna...
+                                            </td>
+                                        </tr>
+                                    ) : users.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                                Tidak ada akun pengguna yang sesuai dengan filter.
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        users.map((u) => {
+                                            const sysRole =
+                                                normalizeSystemRole(u.role) === 'super_admin'
+                                                    ? 'super_admin'
+                                                    : 'user';
+                                            const userPos = normalizePosisiKey(u.posisi) || '';
+                                            const isSelf = Number(u.id) === Number(currentUser?.id);
+                                            return (
+                                                <tr key={u.id} className="hover:bg-slate-900/40 transition-colors">
+                                                    <td className="px-3 py-3 font-medium text-white">
+                                                        <div>{u.nama}</div>
+                                                        {isSelf && (
+                                                            <span className="text-[10px] text-amber-400 font-semibold">
+                                                                (Akun Anda)
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-4 py-3 min-w-[260px] whitespace-nowrap text-slate-200">{u.email}</td>
+                                                    <td className="px-3 py-3">
                                                         <select
-                                                            value={userPos}
+                                                            value={sysRole}
                                                             onChange={(e) =>
                                                                 handleUserRoleChange(
                                                                     u.id,
-                                                                    undefined,
-                                                                    e.target.value === '' ? null : e.target.value,
+                                                                    e.target.value,
+                                                                    e.target.value === 'super_admin' ? null : undefined,
                                                                     undefined
                                                                 )
                                                             }
                                                             className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
                                                         >
-                                                            <option value="">Belum Ditentukan</option>
-                                                            {posisiSelectOptions.map((opt) => (
-                                                                <option key={opt.code} value={opt.code}>
-                                                                    {opt.label} ({opt.code})
-                                                                </option>
-                                                            ))}
+                                                            <option value="user">user</option>
+                                                            <option value="super_admin">super_admin</option>
                                                         </select>
-                                                    )}
-                                                </td>
-                                                <td className="px-3 py-3">
-                                                    <div className="flex flex-wrap gap-1.5 items-center">
-                                                        {(u.memberships || []).length > 0 ? (
-                                                            u.memberships.map((m) => (
-                                                                <span
-                                                                    key={`${u.id}-${m.project_id}`}
-                                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200"
-                                                                >
-                                                                    <span>{m.nama_proyek}</span>
-                                                                    <span className="text-blue-400 font-semibold">
-                                                                        ({m.role_code})
-                                                                    </span>
-                                                                </span>
-                                                            ))
+                                                    </td>
+                                                    <td className="px-3 py-3">
+                                                        {sysRole === 'super_admin' ? (
+                                                            <span className="text-[11px] italic text-slate-500">
+                                                                Tidak diperlukan (super_admin)
+                                                            </span>
                                                         ) : (
-                                                            <span className="text-slate-500">Belum tergabung</span>
+                                                            <select
+                                                                value={userPos}
+                                                                onChange={(e) =>
+                                                                    handleUserRoleChange(
+                                                                        u.id,
+                                                                        undefined,
+                                                                        e.target.value === '' ? null : e.target.value,
+                                                                        undefined
+                                                                    )
+                                                                }
+                                                                className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                            >
+                                                                <option value="">Belum Ditentukan</option>
+                                                                {posisiSelectOptions.map((opt) => (
+                                                                    <option key={opt.code} value={opt.code}>
+                                                                        {opt.label} ({opt.code})
+                                                                    </option>
+                                                                ))}
+                                                            </select>
                                                         )}
+                                                    </td>
+                                                    <td className="px-3 py-3">
+                                                        <div className="flex flex-wrap gap-1.5 items-center">
+                                                            {(u.memberships || []).length > 0 ? (
+                                                                u.memberships.map((m) => (
+                                                                    <span
+                                                                        key={`${u.id}-${m.project_id}`}
+                                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200"
+                                                                    >
+                                                                        <span>{m.nama_proyek}</span>
+                                                                        <span className="text-blue-400 font-semibold">
+                                                                            ({m.role_code})
+                                                                        </span>
+                                                                    </span>
+                                                                ))
+                                                            ) : (
+                                                                <span className="text-slate-500">Belum tergabung</span>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setAssignModalUser(u);
+                                                                    setAssignProjectId(projects[0]?.id ? String(projects[0].id) : '');
+                                                                    setAssignRoleCode(normalizePosisiKey(u.posisi) || 'staff_proyek');
+                                                                }}
+                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] cursor-pointer"
+                                                                title="Tetapkan proyek dan role pengguna"
+                                                            >
+                                                                <UserPlus className="w-3 h-3" />
+                                                                <span>Atur Proyek</span>
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3 py-3">
                                                         <button
                                                             type="button"
-                                                            onClick={() => {
-                                                                setAssignModalUser(u);
-                                                                setAssignProjectId(projects[0]?.id ? String(projects[0].id) : '');
-                                                                setAssignRoleCode(normalizePosisiKey(u.posisi) || 'staff_proyek');
-                                                            }}
-                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] cursor-pointer"
-                                                            title="Tetapkan proyek dan role pengguna"
+                                                            onClick={() =>
+                                                                handleUserRoleChange(
+                                                                    u.id,
+                                                                    undefined,
+                                                                    undefined,
+                                                                    !u.is_active
+                                                                )
+                                                            }
+                                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${u.is_active
+                                                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                                                    : 'bg-rose-500/15 text-rose-300'
+                                                                }`}
                                                         >
-                                                            <UserPlus className="w-3 h-3" />
-                                                            <span>Atur Proyek</span>
+                                                            {u.is_active ? 'Aktif' : 'Nonaktif'}
                                                         </button>
-                                                    </div>
-                                                </td>
-                                                <td className="px-3 py-3">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                            handleUserRoleChange(
-                                                                u.id,
-                                                                undefined,
-                                                                undefined,
-                                                                !u.is_active
-                                                            )
-                                                        }
-                                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${u.is_active
-                                                                ? 'bg-emerald-500/15 text-emerald-300'
-                                                                : 'bg-rose-500/15 text-rose-300'
-                                                            }`}
-                                                    >
-                                                        {u.is_active ? 'Aktif' : 'Nonaktif'}
-                                                    </button>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
+                                                    </td>
+                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-400">
+                                                        {formatDateId(u.created_at)}
+                                                    </td>
+                                                    <td className="px-3 py-3 text-right">
+                                                        <div className="inline-flex items-center justify-end gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditUserModal(u)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                                                                title="Edit data pengguna"
+                                                            >
+                                                                <Edit3 className="w-3.5 h-3.5" />
+                                                                <span>Edit</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={isSelf}
+                                                                onClick={() => openDeleteUserModal(u)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                title={isSelf ? 'Tidak dapat menghapus akun sendiri' : 'Hapus akun pengguna'}
+                                                            >
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                                <span>Hapus</span>
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
+                                    )}
                                 </tbody>
                             </table>
+
+                            {/* Pagination Bar */}
+                            <div className="px-4 py-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+                                <div className="flex items-center gap-2">
+                                    <span>
+                                        Total <strong className="text-white">{userPagination.total || 0}</strong> akun
+                                        {' · '}Halaman <strong className="text-white">{userPagination.page || 1}</strong> dari{' '}
+                                        <strong className="text-white">{userPagination.total_pages || 1}</strong>
+                                    </span>
+                                    <select
+                                        value={userLimit}
+                                        onChange={(e) => {
+                                            setUserLimit(Number(e.target.value));
+                                            setUserPage(1);
+                                        }}
+                                        className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                    >
+                                        <option value={10}>10 / hal</option>
+                                        <option value={20}>20 / hal</option>
+                                        <option value={50}>50 / hal</option>
+                                    </select>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={userPage <= 1 || usersLoading}
+                                        onClick={() => setUserPage((p) => Math.max(p - 1, 1))}
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        <ChevronLeft className="w-3.5 h-3.5" />
+                                        <span>Sebelumnya</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={userPage >= (userPagination.total_pages || 1) || usersLoading}
+                                        onClick={() =>
+                                            setUserPage((p) => Math.min(p + 1, userPagination.total_pages || 1))
+                                        }
+                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        <span>Berikutnya</span>
+                                        <ChevronRight className="w-3.5 h-3.5" />
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 )}
@@ -1682,6 +1991,111 @@ export default function SuperAdminPanel({ currentUser }) {
                                 )}
                             </tbody>
                         </table>
+                    </div>
+                )}
+
+                {/* MODAL CREATE / EDIT USER */}
+                {userModalOpen && (
+                    <UserFormModal
+                        key={`${userModalMode}-${editingUserId || 'new'}`}
+                        open={userModalOpen}
+                        mode={userModalMode}
+                        initialForm={userForm}
+                        editingUserId={editingUserId}
+                        existingUsers={users}
+                        posisiOptions={posisiSelectOptions}
+                        saving={userSaving}
+                        serverError={userModalError}
+                        serverFieldError={userModalFieldError}
+                        onClearServerError={() => {
+                            setUserModalError('');
+                            setUserModalFieldError(null);
+                        }}
+                        onClose={() => setUserModalOpen(false)}
+                        onSubmit={handleUserModalSubmit}
+                    />
+                )}
+
+                {/* MODAL KONFIRMASI HAPUS PENGGUNA */}
+                {deleteUserTarget && (
+                    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+                        <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+                            <div className="flex items-start gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-300 shrink-0">
+                                    <AlertTriangle className="w-5 h-5" />
+                                </div>
+                                <div className="min-w-0">
+                                    <h2 className="text-base font-bold text-white">
+                                        Konfirmasi Hapus Pengguna
+                                    </h2>
+                                    <p className="text-xs text-slate-400 mt-1">
+                                        Anda akan menghapus akun <strong className="text-white">{deleteUserTarget.nama}</strong> ({deleteUserTarget.email}).
+                                    </p>
+                                </div>
+                            </div>
+
+                            {loadingRelations ? (
+                                <div className="px-4 py-3 rounded-xl bg-[#131c2e] border border-slate-800 text-xs text-slate-400">
+                                    Memeriksa keterkaitan data proyek, undangan, laporan, dan aktivitas...
+                                </div>
+                            ) : (
+                                <div className="space-y-3">
+                                    <div className="grid grid-cols-2 gap-2 bg-[#131c2e] border border-slate-800 rounded-xl p-3 text-xs">
+                                        <div className="text-slate-400">
+                                            Relasi Proyek: <strong className="text-white">{deleteUserRelations?.relations?.projects ?? 0}</strong>
+                                        </div>
+                                        <div className="text-slate-400">
+                                            Undangan: <strong className="text-white">{deleteUserRelations?.relations?.invitations ?? 0}</strong>
+                                        </div>
+                                        <div className="text-slate-400">
+                                            Laporan Progres: <strong className="text-white">{deleteUserRelations?.relations?.reports ?? 0}</strong>
+                                        </div>
+                                        <div className="text-slate-400">
+                                            Log Aktivitas: <strong className="text-white">{deleteUserRelations?.relations?.activities ?? 0}</strong>
+                                        </div>
+                                    </div>
+
+                                    {(deleteUserRelations?.relations?.total ?? 0) > 0 ? (
+                                        <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+                                            Pengguna memiliki <strong>{deleteUserRelations.relations.total}</strong> riwayat relasi data. Sistem akan menjalankan <strong>Soft Delete</strong> (menonaktifkan akun, menginvalidasi token, dan menjaga integritas riwayat proyek/laporan).
+                                        </div>
+                                    ) : (
+                                        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs">
+                                            Tidak ditemukan relasi data proyek, undangan, laporan, maupun aktivitas. Akun ini akan <strong>dihapus permanen</strong>.
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    disabled={deletingUser}
+                                    onClick={() => {
+                                        setDeleteUserTarget(null);
+                                        setDeleteUserRelations(null);
+                                    }}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={loadingRelations || deletingUser}
+                                    onClick={handleConfirmDeleteUser}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>
+                                        {deletingUser
+                                            ? 'Memproses...'
+                                            : (deleteUserRelations?.relations?.total ?? 0) > 0
+                                              ? 'Ya, Arsipkan (Soft Delete)'
+                                              : 'Ya, Hapus Permanen'}
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 )}
 
