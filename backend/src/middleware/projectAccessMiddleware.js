@@ -105,6 +105,20 @@ function requireProjectAccess(optionsOrRoles = []) {
                 return res.status(400).json({ message: 'ID proyek wajib disertakan.' });
             }
 
+            const [projRows] = await db.query(
+                'SELECT id, deleted_at FROM proyek WHERE id = ? LIMIT 1',
+                [Number(projectId)]
+            );
+            if (!projRows.length) {
+                return res.status(404).json({ message: 'Proyek tidak ditemukan.' });
+            }
+            if (projRows[0].deleted_at && !req.path.endsWith('/restore')) {
+                return res.status(404).json({
+                    message: 'Proyek telah diarsipkan atau dinonaktifkan.',
+                    code: 'PROJECT_ARCHIVED',
+                });
+            }
+
             const [memberRows] = await db.query(
                 `SELECT role_code, status
                  FROM project_members

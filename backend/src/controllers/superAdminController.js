@@ -138,7 +138,8 @@ async function getSystemOverview(req, res) {
          COUNT(*) AS total_projects,
          SUM(CASE WHEN LOWER(status) IN ('berjalan', 'aktif') THEN 1 ELSE 0 END) AS active_projects,
          ROUND(COALESCE(AVG(persentase_progres), 0), 2) AS avg_progress
-       FROM proyek`
+       FROM proyek
+       WHERE deleted_at IS NULL AND COALESCE(is_archived, 0) = 0`
     );
 
     const [[mosStats]] = await db.query(
@@ -178,7 +179,7 @@ async function getSystemOverview(req, res) {
     const [projectGrowth] = await db.query(
       `SELECT DATE_FORMAT(created_at, '%Y-%m') AS bulan, COUNT(*) AS proyek
        FROM proyek
-       WHERE created_at IS NOT NULL
+       WHERE deleted_at IS NULL AND created_at IS NOT NULL
        GROUP BY bulan
        ORDER BY bulan ASC
        LIMIT 12`
@@ -1044,6 +1045,7 @@ async function getAllProjects(req, res) {
               (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id AND pm.status = 'active') AS total_anggota,
               (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan
        FROM proyek p
+       WHERE p.deleted_at IS NULL
        ORDER BY p.created_at DESC, p.id DESC`
     );
     return res.json({ data: rows });

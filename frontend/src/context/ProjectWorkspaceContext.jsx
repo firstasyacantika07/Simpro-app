@@ -93,6 +93,7 @@ export function getWorkspaceNavGroups(roleKey, permissions = {}, roleCode = '') 
                 items: [
                     overviewItem,
                     { id: 'material-in', path: 'material-in', label: 'Material Masuk (Multi-Item)', icon: 'Truck' },
+                    { id: 'materials', path: 'materials', label: 'Kelola Material', icon: 'Boxes' },
                     { id: 'mos-history', path: 'mos-history', label: 'Riwayat & Rekap MOS', icon: 'Package' },
                 ],
             },
@@ -226,6 +227,8 @@ export function ProjectWorkspaceProvider({ children, currentUser, overrideProjec
             projectId: projectId ? Number(projectId) : null,
             project: workspace?.project || null,
             buildings: workspace?.buildings || [],
+            members: workspace?.members || [],
+            activitySummary: workspace?.activity_summary || null,
             role: isSuper ? 'super_admin' : 'user',
             posisi,
             roleCode,

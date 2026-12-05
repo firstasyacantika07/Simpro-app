@@ -13,6 +13,9 @@ import WorkspaceOverviewRouter from './pages/workspace/WorkspaceOverviewRouter';
 import QsWorkspacePages from './pages/workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './pages/workspace/LogistikWorkspacePages';
 import StaffProyekPages from './pages/workspace/StaffProyekPages';
+import ToastProvider from './context/ToastProvider';
+import LogoutConfirmProvider from './context/LogoutConfirmProvider';
+import ProfileModalProvider from './context/ProfileModalProvider';
 import apiClient, {
   getAccessToken,
   getStoredUser,
@@ -90,11 +93,21 @@ function AuthAndRoleGuard({
     const handleFocus = () => {
       verifySessionFromBackend();
     };
+    const handleUserUpdatedEvent = (event) => {
+      const nextUser = event?.detail;
+      if (nextUser && active) {
+        setAuthState((prev) =>
+          prev.status === 'authenticated' ? { status: 'authenticated', user: nextUser } : prev
+        );
+      }
+    };
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('simpro:user-updated', handleUserUpdatedEvent);
 
     return () => {
       active = false;
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('simpro:user-updated', handleUserUpdatedEvent);
     };
   }, [location.pathname]);
 
@@ -176,8 +189,11 @@ function DashboardRedirectElement({ user }) {
 
 function App() {
   return (
-    <BrowserRouter>
-      <Routes>
+    <ToastProvider>
+      <BrowserRouter>
+        <LogoutConfirmProvider>
+          <ProfileModalProvider>
+            <Routes>
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
@@ -325,6 +341,7 @@ function App() {
 
           {/* Rute Logistik */}
           <Route path="material-in" element={<LogistikWorkspacePages section="material-in" />} />
+          <Route path="materials" element={<LogistikWorkspacePages section="materials" />} />
           <Route path="mos-history" element={<LogistikWorkspacePages section="mos-history" />} />
 
           {/* Rute Staff Proyek */}
@@ -334,8 +351,11 @@ function App() {
         </Route>
 
         <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    </BrowserRouter>
+            </Routes>
+          </ProfileModalProvider>
+        </LogoutConfirmProvider>
+      </BrowserRouter>
+    </ToastProvider>
   );
 }
 

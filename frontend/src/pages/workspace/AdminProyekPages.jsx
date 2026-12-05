@@ -1,7 +1,6 @@
-﻿import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import {
     Package,
-    Building2,
     FileSpreadsheet,
     Plus,
     Edit3,
@@ -10,8 +9,6 @@ import {
     Download,
     Search,
     RefreshCw,
-    MapPin,
-    Calendar,
     TrendingUp,
 } from 'lucide-react';
 import {
@@ -27,6 +24,8 @@ import {
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import { useToast } from '../../context/toastContext';
 
 function getTodayDateString() {
     return new Date().toISOString().slice(0, 10);
@@ -46,7 +45,8 @@ function createEmptyForm() {
 }
 
 export default function AdminProyekPages({ section = 'overview' }) {
-    const { projectId, project, buildings } = useProjectWorkspace();
+    const { projectId, project, buildings, members, activitySummary } = useProjectWorkspace();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
 
     const [mosRows, setMosRows] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -58,6 +58,7 @@ export default function AdminProyekPages({ section = 'overview' }) {
     const [form, setForm] = useState(() => createEmptyForm());
     const [editingId, setEditingId] = useState(null);
     const [pendingDeleteRow, setPendingDeleteRow] = useState(null);
+    const [deleting, setDeleting] = useState(false);
 
     const loadMosData = useCallback(async () => {
         if (!projectId) return;
@@ -67,14 +68,16 @@ export default function AdminProyekPages({ section = 'overview' }) {
             const rows = Array.isArray(res.data) ? res.data : res.data?.data || [];
             setMosRows(rows);
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memuat data MOS proyek.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memuat data MOS proyek.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setLoading(false);
         }
-    }, [projectId]);
+    }, [projectId, notifyApiError]);
 
     useEffect(() => {
         setEditingId(null);
@@ -118,9 +121,11 @@ export default function AdminProyekPages({ section = 'overview' }) {
 
         const byMaterialMap = new Map();
         enrichedMosRows.forEach((r) => {
-            const label = r.nama_material || r.kode_material || 'Material';
-            const curr = byMaterialMap.get(label) || {
-                material: label,
+            const satuan = String(r.satuan || 'Unit').trim() || 'Unit';
+            const rawName = r.nama_material || r.kode_material || 'Material';
+            const groupKey = `${String(rawName).trim().toLowerCase()}__${satuan.toLowerCase()}`;
+            const curr = byMaterialMap.get(groupKey) || {
+                material: `${rawName} (${satuan})`,
                 masuk: 0,
                 terpakai: 0,
                 sisa: 0,
@@ -128,7 +133,7 @@ export default function AdminProyekPages({ section = 'overview' }) {
             curr.masuk += r.jumlah_masuk_num;
             curr.terpakai += r.jumlah_terpakai_num;
             curr.sisa = Number(Math.max(curr.masuk - curr.terpakai, 0).toFixed(2));
-            byMaterialMap.set(label, curr);
+            byMaterialMap.set(groupKey, curr);
         });
 
         return {
@@ -147,6 +152,7 @@ export default function AdminProyekPages({ section = 'overview' }) {
 
     const startEdit = (row) => {
         const today = getTodayDateString();
+        setPendingDeleteRow(null);
         setEditingId(row.id);
         setForm({
             kode_material: row.kode_material || '',
@@ -163,11 +169,15 @@ export default function AdminProyekPages({ section = 'overview' }) {
     const handleSubmitMos = async (e) => {
         e.preventDefault();
         if (!projectId) {
-            setFeedback({ type: 'error', text: 'ID proyek tidak ditemukan.' });
+            const msg = 'ID proyek tidak ditemukan.';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
         if (!form.nama_material.trim()) {
-            setFeedback({ type: 'error', text: 'Nama material wajib diisi.' });
+            const msg = 'Nama material wajib diisi.';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
 
@@ -175,18 +185,24 @@ export default function AdminProyekPages({ section = 'overview' }) {
         const terpakaiVal = Number(form.jumlah_terpakai);
 
         if (!Number.isFinite(masukVal) || masukVal < 0) {
-            setFeedback({ type: 'error', text: 'Jumlah masuk harus berupa angka valid (>= 0).' });
+            const msg = 'Jumlah masuk harus berupa angka valid (>= 0).';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
         if (!Number.isFinite(terpakaiVal) || terpakaiVal < 0) {
-            setFeedback({ type: 'error', text: 'Jumlah terpakai harus berupa angka valid (>= 0).' });
+            const msg = 'Jumlah terpakai harus berupa angka valid (>= 0).';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
         if (terpakaiVal > masukVal) {
+            const msg = 'Jumlah terpakai tidak boleh melebihi jumlah material masuk.';
             setFeedback({
                 type: 'error',
-                text: 'Jumlah terpakai tidak boleh melebihi jumlah material masuk.',
+                text: msg,
             });
+            showWarning(msg);
             return;
         }
 
@@ -205,42 +221,54 @@ export default function AdminProyekPages({ section = 'overview' }) {
             tanggal_update: form.tanggal_update || today,
         };
 
+        const isEditMode = Boolean(editingId);
         try {
-            if (editingId) {
+            if (isEditMode) {
                 await apiClient.put(`/api/mos/${editingId}`, payload);
-                setFeedback({ type: 'success', text: 'Data MOS berhasil diperbarui.' });
+                showSuccess('Data MOS berhasil diperbarui.', { replaceKey: 'admin-mos-crud' });
             } else {
                 await apiClient.post('/api/fitur/mos', payload);
-                setFeedback({ type: 'success', text: 'Data MOS baru berhasil ditambahkan.' });
+                showSuccess('Data MOS berhasil ditambahkan.', { replaceKey: 'admin-mos-crud' });
             }
             resetForm();
             await loadMosData();
         } catch (err) {
+            const fallbackMsg = isEditMode
+                ? 'Gagal memperbarui data MOS. Silakan coba kembali.'
+                : 'Gagal menambahkan data MOS. Silakan coba kembali.';
+            const errMsg = err?.response?.data?.message || fallbackMsg;
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menyimpan data MOS.',
+                text: errMsg,
             });
+            notifyApiError(err, fallbackMsg, { replaceKey: 'admin-mos-crud' });
         } finally {
             setSubmitting(false);
         }
     };
 
     const confirmDeleteMos = async () => {
-        if (!pendingDeleteRow) return;
-        const { id, nama_material: namaMaterial } = pendingDeleteRow;
+        if (!pendingDeleteRow || deleting) return;
+        const { id } = pendingDeleteRow;
+        setDeleting(true);
         setPendingDeleteRow(null);
         setFeedback({ type: '', text: '' });
 
         try {
             await apiClient.delete(`/api/mos/${id}`);
             if (editingId === id) resetForm();
-            setFeedback({ type: 'success', text: `Data MOS "${namaMaterial}" berhasil dihapus.` });
+            showSuccess('Data MOS berhasil dihapus.', { replaceKey: 'admin-mos-crud' });
             await loadMosData();
         } catch (err) {
+            const fallbackMsg = 'Gagal menghapus data MOS. Silakan coba kembali.';
+            const errMsg = err?.response?.data?.message || fallbackMsg;
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menghapus data MOS.',
+                text: errMsg,
             });
+            notifyApiError(err, fallbackMsg, { replaceKey: 'admin-mos-crud' });
+        } finally {
+            setDeleting(false);
         }
     };
 
@@ -269,17 +297,21 @@ export default function AdminProyekPages({ section = 'overview' }) {
             link.remove();
             window.URL.revokeObjectURL(url);
 
+            const okMsg = `Laporan MOS (${format.toUpperCase()}) berhasil diunduh.`;
             setFeedback({
                 type: 'success',
-                text: `Laporan MOS (${format.toUpperCase()}) berhasil diunduh.`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
         } catch (err) {
+            const errMsg =
+                err?.response?.data?.message ||
+                `Gagal mengunduh laporan MOS (${format.toUpperCase()}).`;
             setFeedback({
                 type: 'error',
-                text:
-                    err?.response?.data?.message ||
-                    `Gagal mengunduh laporan MOS (${format.toUpperCase()}).`,
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setExportingFormat('');
         }
@@ -296,19 +328,6 @@ export default function AdminProyekPages({ section = 'overview' }) {
 
     return (
         <div className="space-y-6">
-            {feedback.text && (
-                <div
-                    role="status"
-                    className={`px-4 py-3 rounded-xl text-xs border ${
-                        feedback.type === 'error'
-                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    }`}
-                >
-                    {feedback.text}
-                </div>
-            )}
-
             {activeSection === 'overview' && (
                 <div className="space-y-6">
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -435,84 +454,13 @@ export default function AdminProyekPages({ section = 'overview' }) {
             )}
 
             {activeSection === 'project-info' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div className="lg:col-span-7 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
-                        <div className="flex items-center gap-2 text-white font-bold text-sm">
-                            <Building2 className="w-4 h-4 text-blue-400" />
-                            <span>Informasi Proyek</span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Nama Proyek</div>
-                                <div className="text-sm font-bold text-white mt-1">
-                                    {project?.nama_proyek || '-'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Status Proyek</div>
-                                <div className="text-sm font-bold text-emerald-400 mt-1">
-                                    {project?.status || 'Berjalan'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 sm:col-span-2">
-                                <div className="text-slate-400 flex items-center gap-1">
-                                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                                    <span>Lokasi Proyek</span>
-                                </div>
-                                <div className="text-xs font-medium text-slate-200 mt-1">
-                                    {project?.lokasi || '-'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400 flex items-center gap-1">
-                                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                                    <span>Jadwal Pelaksanaan</span>
-                                </div>
-                                <div className="text-xs font-medium text-slate-200 mt-1">
-                                    {project?.tanggal_mulai
-                                        ? new Date(project.tanggal_mulai).toLocaleDateString('id-ID')
-                                        : '-'}{' '}
-                                    s/d{' '}
-                                    {project?.target_selesai
-                                        ? new Date(project.target_selesai).toLocaleDateString('id-ID')
-                                        : '-'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Progres Fisik Terkini</div>
-                                <div className="text-sm font-bold text-blue-400 mt-1">
-                                    {Number(project?.persentase_progres || 0)}%
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="lg:col-span-5 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
-                        <h3 className="text-sm font-bold text-white">
-                            Daftar Bangunan / Zona ({buildings?.length || 0})
-                        </h3>
-                        <div className="space-y-2 max-h-72 overflow-y-auto">
-                            {(buildings || []).map((b) => (
-                                <div
-                                    key={b.id}
-                                    className="flex items-center justify-between bg-[#131c2e] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
-                                >
-                                    <span className="font-medium text-white">
-                                        {b.nama_bangunan}
-                                    </span>
-                                    <span className="font-semibold text-emerald-400 tabular-nums">
-                                        {Number(b.persentase_progres || 0)}%
-                                    </span>
-                                </div>
-                            ))}
-                            {(!buildings || buildings.length === 0) && (
-                                <p className="text-xs text-slate-500 py-4 text-center">
-                                    Belum ada zona/bangunan terdaftar.
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                </div>
+                <ProjectInfoSummaryGrid
+                    project={project}
+                    projectId={projectId}
+                    buildings={buildings}
+                    members={members}
+                    activitySummary={activitySummary}
+                />
             )}
 
             {activeSection === 'mos' && (

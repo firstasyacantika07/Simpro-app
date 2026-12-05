@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import {
     Building2,
     Users,
@@ -36,6 +37,7 @@ import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import UserAutocompleteInput from '../../components/UserAutocompleteInput';
+import { useToast } from '../../context/toastContext';
 import { formatDateId, getInvitationStatusMeta } from '../../utils/formatters';
 
 const FALLBACK_INVITE_ROLES = [
@@ -54,6 +56,7 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         hasPermission,
         refreshWorkspace,
     } = useProjectWorkspace();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
 
     const [progressList, setProgressList] = useState([]);
     const [mosList, setMosList] = useState([]);
@@ -143,11 +146,14 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         loadPmData();
     }, [loadPmData]);
 
-    // Agregasi MOS per material
+    // Agregasi MOS per kode, nama material, dan satuan
     const mosSummary = useMemo(() => {
         const map = new Map();
         mosList.forEach((row) => {
-            const key = `${row.kode_material || ''}-${row.nama_material}`;
+            const kodeKey = String(row.kode_material || '').trim().toUpperCase();
+            const namaKey = String(row.nama_material || '').trim().toLowerCase();
+            const satuanKey = String(row.satuan || 'Unit').trim().toLowerCase();
+            const key = `${kodeKey}::${namaKey}::${satuanKey}`;
             const masuk = Number(row.jumlah_masuk ?? row.jumlah ?? 0);
             const terpakai = Number(row.jumlah_terpakai ?? 0);
             const existing = map.get(key) || {
@@ -210,13 +216,17 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         setFeedback({ type: '', text: '' });
         try {
             await apiClient.put(`/api/proyek/${projectId}`, projectForm);
-            setFeedback({ type: 'success', text: 'Informasi proyek berhasil diperbarui.' });
+            const okMsg = 'Informasi proyek berhasil diperbarui.';
+            setFeedback({ type: 'success', text: okMsg });
+            showSuccess(okMsg);
             await refreshWorkspace();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memperbarui proyek.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memperbarui proyek.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSavingProject(false);
         }
@@ -234,7 +244,10 @@ export default function ProjectManagerPages({ section = 'overview' }) {
 
     const handleAddBuilding = async (e) => {
         e.preventDefault();
-        if (!newBuildingName.trim()) return;
+        if (!newBuildingName.trim()) {
+            showWarning('Nama bangunan wajib diisi.');
+            return;
+        }
         setAddingBuilding(true);
         setFeedback({ type: '', text: '' });
         try {
@@ -244,16 +257,20 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             });
             setNewBuildingName('');
             setNewBuildingProgress('0');
+            const okMsg = res.data?.message || 'Bangunan berhasil ditambahkan.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Bangunan berhasil ditambahkan.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await refreshWorkspace();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menambah bangunan.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menambah bangunan.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setAddingBuilding(false);
         }
@@ -264,13 +281,17 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         setFeedback({ type: '', text: '' });
         try {
             await apiClient.delete(`/api/proyek/${projectId}/bangunan/${bangunanId}`);
-            setFeedback({ type: 'success', text: `Bangunan "${namaBangunan}" berhasil dihapus.` });
+            const okMsg = `Bangunan "${namaBangunan}" berhasil dihapus.`;
+            setFeedback({ type: 'success', text: okMsg });
+            showSuccess(okMsg);
             await refreshWorkspace();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menghapus bangunan.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menghapus bangunan.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -294,10 +315,12 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         e.preventDefault();
         const targetEmail = inviteEmail.trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+            const warnMsg = 'Pilih akun dari daftar rekomendasi atau masukkan alamat email yang valid.';
             setFeedback({
                 type: 'error',
-                text: 'Pilih akun dari daftar rekomendasi atau masukkan alamat email yang valid.',
+                text: warnMsg,
             });
+            showWarning(warnMsg);
             return;
         }
         setSendingInvite(true);
@@ -310,18 +333,22 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             setInviteEmail('');
             setSelectedInviteUser(null);
             setEmailCheckResult(null);
+            const okMsg =
+                res.data?.message ||
+                'Undangan berstatus Pending berhasil dikirim ke pengguna.';
             setFeedback({
                 type: 'success',
-                text:
-                    res.data?.message ||
-                    'Undangan berstatus Pending berhasil dikirim ke pengguna.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadPmData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal mengirim undangan anggota.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal mengirim undangan anggota.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSendingInvite(false);
         }
@@ -334,16 +361,20 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             const res = await apiClient.post(
                 `/api/proyek/${projectId}/invitations/${invitationId}/resend`
             );
+            const okMsg = res.data?.message || `Undangan untuk ${email} berhasil dikirim ulang.`;
             setFeedback({
                 type: 'success',
-                text: res.data?.message || `Undangan untuk ${email} berhasil dikirim ulang.`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadPmData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal mengirim ulang undangan.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal mengirim ulang undangan.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setBusyInviteId(null);
         }
@@ -357,16 +388,20 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             const res = await apiClient.post(
                 `/api/proyek/${projectId}/invitations/${invitationId}/cancel`
             );
+            const okMsg = res.data?.message || `Undangan untuk ${email} dibatalkan.`;
             setFeedback({
                 type: 'success',
-                text: res.data?.message || `Undangan untuk ${email} dibatalkan.`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadPmData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal membatalkan undangan.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setBusyInviteId(null);
         }
@@ -376,14 +411,18 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         if (!confirm(`Nonaktifkan keanggotaan ${nama} pada proyek ini?`)) return;
         try {
             await apiClient.delete(`/api/proyek/${projectId}/anggota/${memberId}`);
-            setFeedback({ type: 'success', text: `Keanggotaan ${nama} dinonaktifkan.` });
+            const okMsg = `Keanggotaan ${nama} dinonaktifkan.`;
+            setFeedback({ type: 'success', text: okMsg });
+            showSuccess(okMsg);
             await loadPmData();
             await refreshWorkspace();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menonaktifkan anggota.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menonaktifkan anggota.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -403,11 +442,14 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             document.body.appendChild(link);
             link.click();
             link.remove();
+            showSuccess(`Laporan MOS (${format.toUpperCase()}) berhasil diunduh.`);
         } catch (err) {
+            const errMsg = err?.response?.data?.message || `Gagal mengunduh laporan MOS (${format}).`;
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || `Gagal mengunduh laporan MOS (${format}).`,
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -446,17 +488,6 @@ export default function ProjectManagerPages({ section = 'overview' }) {
 
     return (
         <div className="space-y-6">
-            {feedback.text && (
-                <div
-                    className={`px-4 py-3 rounded-xl text-xs border ${feedback.type === 'error'
-                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                        }`}
-                >
-                    {feedback.text}
-                </div>
-            )}
-
             {/* SECTION 1: PROJECT OVERVIEW & PROJECT ANALYTICS */}
             {section === 'overview' && (
                 <div className="space-y-6">
@@ -725,7 +756,7 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                             className="w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 cursor-pointer"
                                         />
                                     </div>
-                                    <div className="pt-2">
+                                    <div className="pt-2 flex flex-wrap items-center gap-2.5">
                                         <button
                                             type="submit"
                                             disabled={savingProject}
@@ -738,6 +769,13 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                                     : 'Simpan Perubahan Proyek'}
                                             </span>
                                         </button>
+                                        <Link
+                                            to="/portal"
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200"
+                                        >
+                                            <Building2 className="w-3.5 h-3.5 text-blue-400" />
+                                            <span>Kelola Semua Proyek di Portal</span>
+                                        </Link>
                                     </div>
                                 </>
                             )}

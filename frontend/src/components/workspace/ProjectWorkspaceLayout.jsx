@@ -6,7 +6,8 @@ import AppSidebar from '../AppSidebar';
 import ProjectHeader from './ProjectHeader';
 import MobileNavigation from './MobileNavigation';
 import InvitationModal from '../InvitationModal';
-import apiClient, { logoutRequest } from '../../api/axiosClient';
+import apiClient from '../../api/axiosClient';
+import { useLogoutConfirmation } from '../../context/logoutConfirmContext';
 
 export default function ProjectWorkspaceLayout({ currentUser }) {
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -14,6 +15,7 @@ export default function ProjectWorkspaceLayout({ currentUser }) {
     const [pendingInvitations, setPendingInvitations] = useState([]);
     const [notifications, setNotifications] = useState([]);
     const navigate = useNavigate();
+    const requestLogout = useLogoutConfirmation();
 
     const loadWorkspaceNotifications = useCallback(async () => {
         try {
@@ -32,9 +34,8 @@ export default function ProjectWorkspaceLayout({ currentUser }) {
         loadWorkspaceNotifications();
     }, [loadWorkspaceNotifications]);
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     const unreadCount = notifications.filter((n) => !n.is_read).length;

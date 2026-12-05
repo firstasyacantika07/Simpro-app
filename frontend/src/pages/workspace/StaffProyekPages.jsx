@@ -4,8 +4,6 @@ import {
     Image as ImageIcon,
     Activity,
     Package,
-    MapPin,
-    Calendar,
     TrendingUp,
     Eye,
     X,
@@ -27,9 +25,13 @@ import {
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import { useToast } from '../../context/toastContext';
 
 export default function StaffProyekPages({ section = 'overview' }) {
-    const { projectId, project, buildings, hasPermission } = useProjectWorkspace();
+    const { projectId, project, buildings, members, activitySummary, hasPermission } =
+        useProjectWorkspace();
+    const { notifyApiError } = useToast();
 
     const [progressList, setProgressList] = useState([]);
     const [mosList, setMosList] = useState([]);
@@ -66,11 +68,13 @@ export default function StaffProyekPages({ section = 'overview' }) {
             setProgressList(Array.isArray(progRes.data) ? progRes.data : progRes.data?.data || []);
             setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
         } catch (err) {
-            setErrorMsg(err?.response?.data?.message || 'Gagal memuat data proyek.');
+            const errMsg = err?.response?.data?.message || 'Gagal memuat data proyek.';
+            setErrorMsg(errMsg);
+            notifyApiError(err, errMsg);
         } finally {
             setLoading(false);
         }
-    }, [projectId, hasPermission]);
+    }, [projectId, hasPermission, notifyApiError]);
 
     useEffect(() => {
         loadStaffData();
@@ -297,83 +301,13 @@ export default function StaffProyekPages({ section = 'overview' }) {
 
             {/* PROJECT INFORMATION & BUILDING INFORMATION */}
             {section === 'project-info' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
-                        <div className="flex items-center gap-2 text-white font-bold text-sm">
-                            <Building2 className="w-4 h-4 text-blue-400" />
-                            <span>Project Information (Read-Only)</span>
-                        </div>
-                        <div className="space-y-3 text-xs">
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Nama Proyek</div>
-                                <div className="text-sm font-bold text-white mt-0.5">
-                                    {project?.nama_proyek || '-'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400 flex items-center gap-1">
-                                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                                    <span>Lokasi</span>
-                                </div>
-                                <div className="text-slate-200 mt-0.5">{project?.lokasi || '-'}</div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400 flex items-center gap-1">
-                                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                                    <span>Periode Pelaksanaan</span>
-                                </div>
-                                <div className="text-slate-200 mt-0.5">
-                                    {project?.tanggal_mulai
-                                        ? new Date(project.tanggal_mulai).toLocaleDateString('id-ID')
-                                        : '-'}{' '}
-                                    s/d{' '}
-                                    {project?.target_selesai
-                                        ? new Date(project.target_selesai).toLocaleDateString('id-ID')
-                                        : '-'}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
-                        <h3 className="text-sm font-bold text-white">
-                            Building Information ({buildings.length} Zona / Bangunan)
-                        </h3>
-                        <div className="space-y-2.5 max-h-80 overflow-y-auto">
-                            {buildings.map((b) => {
-                                const prog = Number(b.persentase_progres || 0);
-                                return (
-                                    <div
-                                        key={b.id}
-                                        className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 space-y-2"
-                                    >
-                                        <div className="flex items-center justify-between text-xs">
-                                            <span className="font-semibold text-white">
-                                                {b.nama_bangunan}
-                                            </span>
-                                            <span className="font-bold text-emerald-400 tabular-nums">
-                                                {prog}%
-                                            </span>
-                                        </div>
-                                        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                                            <div
-                                                className="h-full bg-emerald-400 rounded-full"
-                                                style={{
-                                                    width: `${Math.min(Math.max(prog, 0), 100)}%`,
-                                                }}
-                                            />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {buildings.length === 0 && (
-                                <p className="text-xs text-slate-500 py-6 text-center">
-                                    Belum ada informasi bangunan pada proyek ini.
-                                </p>
-                            )}
-                        </div>
-                    </div>
-                </div>
+                <ProjectInfoSummaryGrid
+                    project={project}
+                    projectId={projectId}
+                    buildings={buildings}
+                    members={members}
+                    activitySummary={activitySummary}
+                />
             )}
 
             {/* PROJECT DOCUMENTATION */}

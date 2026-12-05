@@ -20,50 +20,200 @@ const isProjectManager = (posisi = '') => {
     return normalizePosisi(posisi) === 'project_manager';
 };
 
+const ALLOWED_PROJECT_STATUSES = new Set([
+    'Perencanaan',
+    'Berjalan',
+    'Selesai',
+    'Tertunda',
+]);
+
 async function getAllProjects(req, res) {
+    const includeArchived =
+        req.query?.include_archived === '1' || req.query?.include_archived === 'true';
+    const statusFilter = String(req.query?.status || '').trim();
+    const lokasiFilter = String(req.query?.lokasi || '').trim();
+    const sortBy = String(req.query?.sort || 'newest').trim().toLowerCase();
+    const search = String(req.query?.q ?? req.query?.search ?? '').trim();
+    const usePagination =
+        req.query?.paginated === '1' ||
+        req.query?.page !== undefined ||
+        req.query?.limit !== undefined;
+    const page = Math.max(Number(req.query?.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query?.limit) || 10, 1), 100);
+
     try {
+        const deletedFilter = includeArchived
+            ? '1=1'
+            : 'p.deleted_at IS NULL AND COALESCE(p.is_archived, 0) = 0';
+
+        let rawRows = [];
         if (isSuperAdminRole(req.user?.role)) {
-            const [rows] = await db.query('SELECT * FROM proyek ORDER BY created_at DESC, id DESC');
+            const [rows] = await db.query(
+                `SELECT p.*,
+                        COALESCE(
+                            (SELECT COALESCE(u_mgr.nama, u_mgr.email)
+                             FROM project_members pm_mgr
+                             INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
+                             WHERE pm_mgr.project_id = p.id
+                               AND pm_mgr.status = 'active'
+                               AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
+                             ORDER BY pm_mgr.id ASC
+                             LIMIT 1),
+                            u_creator.nama
+                        ) AS pm_nama,
+                        (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id AND pm.status = 'active') AS total_anggota,
+                        (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan,
+                        (SELECT COUNT(*) FROM mos m WHERE m.proyek_id = p.id) AS total_mos,
+                        (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress
+                 FROM proyek p
+                 LEFT JOIN users u_creator ON u_creator.id = p.created_by
+                 WHERE ${deletedFilter}
+                 ORDER BY p.created_at DESC, p.id DESC`
+            );
             const fullPerms = Object.fromEntries(PERMISSION_CATALOG.map((p) => [p.key, true]));
-            return res.json(
-                rows.map((r) => ({
+            rawRows = rows.map((r) => ({
+                ...r,
+                role_di_proyek: 'SuperAdmin',
+                permissions: fullPerms,
+            }));
+        } else {
+            const [rows] = await db.query(
+                `SELECT DISTINCT p.*,
+                        COALESCE(pm.role_code, pa.role_proyek) AS role_di_proyek,
+                        COALESCE(pm.status, pa.status) AS status_keanggotaan,
+                        COALESCE(
+                            (SELECT COALESCE(u_mgr.nama, u_mgr.email)
+                             FROM project_members pm_mgr
+                             INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
+                             WHERE pm_mgr.project_id = p.id
+                               AND pm_mgr.status = 'active'
+                               AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
+                             ORDER BY pm_mgr.id ASC
+                             LIMIT 1),
+                            u_creator.nama
+                        ) AS pm_nama,
+                        (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id AND pm2.status = 'active') AS total_anggota,
+                        (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan,
+                        (SELECT COUNT(*) FROM mos m WHERE m.proyek_id = p.id) AS total_mos,
+                        (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress
+                 FROM proyek p
+                 LEFT JOIN users u_creator ON u_creator.id = p.created_by
+                 LEFT JOIN project_members pm
+                   ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'active'
+                 LEFT JOIN proyek_anggota pa
+                   ON pa.proyek_id = p.id
+                  AND (pa.user_id = ? OR LOWER(pa.email) = LOWER(?))
+                  AND pa.status IN ('active', 'accepted')
+                 WHERE (${deletedFilter})
+                   AND (pm.id IS NOT NULL OR pa.id IS NOT NULL)
+                 ORDER BY p.created_at DESC, p.id DESC`,
+                [req.user.id, req.user.id, req.user.email || '']
+            );
+
+            const rolePermCache = new Map();
+            for (const r of rows) {
+                const roleCode = r.role_di_proyek || req.user?.posisi || 'Staff Proyek';
+                if (!rolePermCache.has(roleCode)) {
+                    rolePermCache.set(roleCode, await getPermissionsForRole(roleCode));
+                }
+                rawRows.push({
                     ...r,
-                    role_di_proyek: 'SuperAdmin',
-                    permissions: fullPerms,
-                }))
+                    role_di_proyek: roleCode,
+                    permissions: rolePermCache.get(roleCode),
+                });
+            }
+        }
+
+        const uniqueLocations = Array.from(
+            new Set(
+                rawRows
+                    .map((p) => String(p.lokasi || '').trim())
+                    .filter(Boolean)
+            )
+        ).sort((a, b) => a.localeCompare(b, 'id'));
+
+        let filtered = rawRows;
+        if (statusFilter && statusFilter !== 'ALL') {
+            if (statusFilter === 'Arsip') {
+                filtered = filtered.filter(
+                    (p) => Boolean(p.deleted_at) || Number(p.is_archived || 0) === 1
+                );
+            } else {
+                filtered = filtered.filter(
+                    (p) =>
+                        String(p.status || '').toLowerCase() === statusFilter.toLowerCase() &&
+                        !p.deleted_at &&
+                        Number(p.is_archived || 0) === 0
+                );
+            }
+        }
+
+        if (lokasiFilter && lokasiFilter !== 'ALL') {
+            const locLower = lokasiFilter.toLowerCase();
+            filtered = filtered.filter(
+                (p) => String(p.lokasi || '').trim().toLowerCase() === locLower
             );
         }
 
-        const [rows] = await db.query(
-            `SELECT DISTINCT p.*,
-              COALESCE(pm.role_code, pa.role_proyek) AS role_di_proyek,
-              COALESCE(pm.status, pa.status) AS status_keanggotaan
-       FROM proyek p
-       LEFT JOIN project_members pm
-         ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'active'
-       LEFT JOIN proyek_anggota pa
-         ON pa.proyek_id = p.id
-        AND (pa.user_id = ? OR LOWER(pa.email) = LOWER(?))
-        AND pa.status IN ('active', 'accepted')
-       WHERE pm.id IS NOT NULL OR pa.id IS NOT NULL
-       ORDER BY p.created_at DESC, p.id DESC`,
-            [req.user.id, req.user.id, req.user.email || '']
-        );
-
-        const rolePermCache = new Map();
-        const enriched = [];
-        for (const r of rows) {
-            const roleCode = r.role_di_proyek || req.user?.posisi || 'Staff Proyek';
-            if (!rolePermCache.has(roleCode)) {
-                rolePermCache.set(roleCode, await getPermissionsForRole(roleCode));
-            }
-            enriched.push({
-                ...r,
-                role_di_proyek: roleCode,
-                permissions: rolePermCache.get(roleCode),
+        if (search) {
+            const qLower = search.toLowerCase();
+            filtered = filtered.filter((p) => {
+                const formattedCode = `prj-${String(p.id).padStart(3, '0')}`;
+                return (
+                    String(p.nama_proyek || '').toLowerCase().includes(qLower) ||
+                    String(p.lokasi || '').toLowerCase().includes(qLower) ||
+                    String(p.status || '').toLowerCase().includes(qLower) ||
+                    String(p.kode_proyek || '').toLowerCase().includes(qLower) ||
+                    formattedCode.includes(qLower) ||
+                    `#${p.id}`.includes(qLower)
+                );
             });
         }
-        return res.json(enriched);
+
+        filtered = [...filtered].sort((a, b) => {
+            if (sortBy === 'name_asc') {
+                return String(a.nama_proyek || '').localeCompare(String(b.nama_proyek || ''), 'id');
+            }
+            if (sortBy === 'name_desc') {
+                return String(b.nama_proyek || '').localeCompare(String(a.nama_proyek || ''), 'id');
+            }
+            if (sortBy === 'progress_desc') {
+                return Number(b.persentase_progres || 0) - Number(a.persentase_progres || 0);
+            }
+            if (sortBy === 'target_asc') {
+                const ta = a.target_selesai ? new Date(a.target_selesai).getTime() : Number.MAX_SAFE_INTEGER;
+                const tb = b.target_selesai ? new Date(b.target_selesai).getTime() : Number.MAX_SAFE_INTEGER;
+                return ta - tb;
+            }
+            if (sortBy === 'start_desc') {
+                const sa = a.tanggal_mulai ? new Date(a.tanggal_mulai).getTime() : 0;
+                const sb = b.tanggal_mulai ? new Date(b.tanggal_mulai).getTime() : 0;
+                return sb - sa;
+            }
+            if (sortBy === 'oldest') {
+                return Number(a.id) - Number(b.id);
+            }
+            return Number(b.id) - Number(a.id);
+        });
+
+        if (usePagination) {
+            const total = filtered.length;
+            const totalPages = Math.max(Math.ceil(total / limit), 1);
+            const safePage = Math.min(page, totalPages);
+            const start = (safePage - 1) * limit;
+            return res.json({
+                data: filtered.slice(start, start + limit),
+                locations: uniqueLocations,
+                pagination: {
+                    total,
+                    page: safePage,
+                    limit,
+                    total_pages: totalPages,
+                },
+            });
+        }
+
+        return res.json(filtered);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal mengambil data proyek',
@@ -406,49 +556,52 @@ async function createProject(req, res) {
         });
     }
 
-    const {
-        nama_proyek,
-        lokasi,
-        tanggal_mulai,
-        target_selesai,
-        persentase_progres,
-        progress,
-        status,
-        gambar,
-    } = req.body;
+    const namaProyek = String(req.body?.nama_proyek || '').trim();
+    const lokasi = String(req.body?.lokasi || '').trim();
+    const tanggalMulai =
+        req.body?.tanggal_mulai !== undefined && String(req.body.tanggal_mulai).trim() !== ''
+            ? String(req.body.tanggal_mulai).trim().slice(0, 10)
+            : null;
+    const targetSelesai =
+        req.body?.target_selesai !== undefined && String(req.body.target_selesai).trim() !== ''
+            ? String(req.body.target_selesai).trim().slice(0, 10)
+            : null;
+    const rawStatus = String(req.body?.status || 'Perencanaan').trim();
+    const status = ALLOWED_PROJECT_STATUSES.has(rawStatus) ? rawStatus : 'Perencanaan';
+    const progVal = req.body?.persentase_progres ?? req.body?.progress;
+    const gambar = req.body?.gambar;
 
-    if (!nama_proyek || !lokasi) {
+    if (!namaProyek || !lokasi) {
         return res.status(400).json({ message: 'Nama proyek dan lokasi wajib diisi.' });
     }
 
-    try {
-        const columns = ['nama_proyek', 'lokasi'];
-        const placeholders = ['?', '?'];
-        const values = [nama_proyek, lokasi];
+    if (tanggalMulai && targetSelesai && tanggalMulai > targetSelesai) {
+        return res.status(400).json({
+            message: 'Target selesai tidak boleh lebih awal dari tanggal mulai proyek.',
+        });
+    }
 
-        if (tanggal_mulai !== undefined && tanggal_mulai !== '') {
+    try {
+        const columns = ['nama_proyek', 'lokasi', 'status', 'created_by'];
+        const placeholders = ['?', '?', '?', '?'];
+        const values = [namaProyek, lokasi, status, req.user?.id || null];
+
+        if (tanggalMulai) {
             columns.push('tanggal_mulai');
             placeholders.push('?');
-            values.push(tanggal_mulai);
+            values.push(tanggalMulai);
         }
-        if (target_selesai !== undefined && target_selesai !== '') {
+        if (targetSelesai) {
             columns.push('target_selesai');
             placeholders.push('?');
-            values.push(target_selesai);
+            values.push(targetSelesai);
         }
-
-        const progVal = persentase_progres ?? progress;
         if (progVal !== undefined && progVal !== '') {
             columns.push('persentase_progres');
             placeholders.push('?');
-            values.push(Number(progVal) || 0);
+            values.push(Math.min(Math.max(Number(progVal) || 0, 0), 100));
         }
-        if (status !== undefined && status !== '') {
-            columns.push('status');
-            placeholders.push('?');
-            values.push(status);
-        }
-        if (gambar !== undefined) {
+        if (gambar !== undefined && gambar !== null && String(gambar).trim() !== '') {
             columns.push('gambar');
             placeholders.push('?');
             values.push(gambar);
@@ -476,13 +629,21 @@ async function createProject(req, res) {
             entityType: 'proyek',
             entityId: projectId,
             projectId,
-            details: { nama_proyek, lokasi },
+            details: { nama_proyek: namaProyek, lokasi, status },
             ipAddress: req.ip,
         });
 
         return res.status(201).json({
             id: projectId,
-            message: 'Proyek berhasil ditambahkan',
+            data: {
+                id: projectId,
+                nama_proyek: namaProyek,
+                lokasi,
+                tanggal_mulai: tanggalMulai,
+                target_selesai: targetSelesai,
+                status,
+            },
+            message: 'Proyek berhasil ditambahkan.',
         });
     } catch (error) {
         return res.status(500).json({
@@ -516,34 +677,79 @@ async function updateProject(req, res) {
     } = req.body;
 
     try {
+        const [existingRows] = await db.query(
+            'SELECT * FROM proyek WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+            [id]
+        );
+        if (existingRows.length === 0) {
+            return res.status(404).json({ message: 'Proyek tidak ditemukan atau telah diarsipkan.' });
+        }
+        const existing = existingRows[0];
+
         const updates = [];
         const values = [];
 
         if (nama_proyek !== undefined) {
+            const cleanName = String(nama_proyek).trim();
+            if (!cleanName) {
+                return res.status(400).json({ message: 'Nama proyek tidak boleh kosong.' });
+            }
             updates.push('nama_proyek = ?');
-            values.push(nama_proyek);
+            values.push(cleanName);
         }
         if (lokasi !== undefined) {
+            const cleanLokasi = String(lokasi).trim();
+            if (!cleanLokasi) {
+                return res.status(400).json({ message: 'Lokasi proyek tidak boleh kosong.' });
+            }
             updates.push('lokasi = ?');
-            values.push(lokasi);
+            values.push(cleanLokasi);
         }
+
+        const nextStart =
+            tanggal_mulai !== undefined
+                ? tanggal_mulai
+                    ? String(tanggal_mulai).trim().slice(0, 10)
+                    : null
+                : existing.tanggal_mulai
+                  ? new Date(existing.tanggal_mulai).toISOString().slice(0, 10)
+                  : null;
+        const nextEnd =
+            target_selesai !== undefined
+                ? target_selesai
+                    ? String(target_selesai).trim().slice(0, 10)
+                    : null
+                : existing.target_selesai
+                  ? new Date(existing.target_selesai).toISOString().slice(0, 10)
+                  : null;
+
+        if (nextStart && nextEnd && nextStart > nextEnd) {
+            return res.status(400).json({
+                message: 'Target selesai tidak boleh lebih awal dari tanggal mulai proyek.',
+            });
+        }
+
         if (tanggal_mulai !== undefined) {
             updates.push('tanggal_mulai = ?');
-            values.push(tanggal_mulai || null);
+            values.push(nextStart);
         }
         if (target_selesai !== undefined) {
             updates.push('target_selesai = ?');
-            values.push(target_selesai || null);
+            values.push(nextEnd);
         }
 
         const progVal = persentase_progres ?? progress;
-        if (progVal !== undefined) {
+        if (progVal !== undefined && progVal !== '') {
             updates.push('persentase_progres = ?');
-            values.push(Number(progVal) || 0);
+            values.push(Math.min(Math.max(Number(progVal) || 0, 0), 100));
         }
         if (status !== undefined && status !== '') {
+            const cleanStatus = String(status).trim();
+            if (!ALLOWED_PROJECT_STATUSES.has(cleanStatus)) {
+                return res.status(400).json({ message: 'Status proyek tidak valid.' });
+            }
             updates.push('status = ?');
-            values.push(status);
+            values.push(cleanStatus);
         }
         if (gambar !== undefined) {
             updates.push('gambar = ?');
@@ -555,14 +761,18 @@ async function updateProject(req, res) {
         }
 
         values.push(id);
-        const [result] = await db.query(
-            `UPDATE proyek SET ${updates.join(', ')} WHERE id = ?`,
-            values
-        );
+        await db.query(`UPDATE proyek SET ${updates.join(', ')} WHERE id = ?`, values);
 
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: 'Proyek tidak ditemukan.' });
-        }
+        await logActivity(db, {
+            actorUserId: req.user?.id,
+            actorRole: req.user?.role || req.user?.posisi,
+            action: 'PROJECT_UPDATED',
+            entityType: 'proyek',
+            entityId: Number(id),
+            projectId: Number(id),
+            details: { nama_proyek: nama_proyek || existing.nama_proyek },
+            ipAddress: req.ip,
+        });
 
         return res.json({ message: 'Proyek berhasil diperbarui.' });
     } catch (error) {
@@ -580,21 +790,118 @@ async function deleteProject(req, res) {
         isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
     if (!allowed) {
         return res.status(403).json({
-            message: 'Hanya Project Manager / PM yang berwenang menghapus proyek.',
+            message: 'Hanya Project Manager / PM yang berwenang menghapus atau mengarsipkan proyek.',
         });
     }
 
     const { id } = req.params;
 
     try {
-        const [result] = await db.query('DELETE FROM proyek WHERE id = ?', [id]);
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: 'Proyek tidak ditemukan.' });
+        const [existingRows] = await db.query(
+            'SELECT id, nama_proyek, deleted_at FROM proyek WHERE id = ? LIMIT 1',
+            [id]
+        );
+        if (existingRows.length === 0 || existingRows[0].deleted_at) {
+            return res.status(404).json({ message: 'Proyek tidak ditemukan atau sudah diarsipkan.' });
         }
-        return res.json({ message: 'Proyek berhasil dihapus.' });
+
+        const [[mosCountRow]] = await db.query(
+            'SELECT COUNT(*) AS cnt FROM mos WHERE proyek_id = ?',
+            [id]
+        );
+        const [[progCountRow]] = await db.query(
+            'SELECT COUNT(*) AS cnt FROM progress_harian WHERE proyek_id = ?',
+            [id]
+        );
+        const [[memberCountRow]] = await db.query(
+            "SELECT COUNT(*) AS cnt FROM project_members WHERE project_id = ? AND status = 'active'",
+            [id]
+        );
+        const [[bldgCountRow]] = await db.query(
+            'SELECT COUNT(*) AS cnt FROM proyek_bangunan WHERE proyek_id = ?',
+            [id]
+        );
+
+        const hasTransactions =
+            Number(mosCountRow?.cnt || 0) > 0 ||
+            Number(progCountRow?.cnt || 0) > 0 ||
+            Number(bldgCountRow?.cnt || 0) > 0 ||
+            Number(memberCountRow?.cnt || 0) > 1;
+
+        // Selalu gunakan soft delete + pengarsipan agar data MOS, progres harian, bangunan, dan riwayat proyek tidak terhapus oleh ON DELETE CASCADE
+        await db.query(
+            `UPDATE proyek
+             SET is_archived = 1,
+                 deleted_at = NOW()
+             WHERE id = ?`,
+            [id]
+        );
+
+        await logActivity(db, {
+            actorUserId: req.user?.id,
+            actorRole: req.user?.role || req.user?.posisi,
+            action: 'PROJECT_ARCHIVED',
+            entityType: 'proyek',
+            entityId: Number(id),
+            projectId: Number(id),
+            details: {
+                nama_proyek: existingRows[0].nama_proyek,
+                has_transactions: hasTransactions,
+            },
+            ipAddress: req.ip,
+        });
+
+        return res.json({
+            archived: true,
+            has_transactions: hasTransactions,
+            message: hasTransactions
+                ? `Proyek "${existingRows[0].nama_proyek}" dinonaktifkan/diarsipkan. Data MOS, progres harian, dan anggota tetap terjaga.`
+                : `Proyek "${existingRows[0].nama_proyek}" berhasil dihapus (diarsipkan).`,
+        });
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal menghapus proyek',
+            error: error.message,
+        });
+    }
+}
+
+async function restoreProject(req, res) {
+    const allowed =
+        isSuperAdminRole(req.user?.role) ||
+        Boolean(req.projectAccess?.permissions?.['project.manage']) ||
+        isProjectManager(req.projectAccess?.roleCode || req.user?.posisi || req.user?.role);
+    if (!allowed) {
+        return res.status(403).json({
+            message: 'Hanya Project Manager / PM yang berwenang memulihkan proyek.',
+        });
+    }
+
+    const { id } = req.params;
+    try {
+        const [result] = await db.query(
+            `UPDATE proyek
+             SET is_archived = 0,
+                 deleted_at = NULL
+             WHERE id = ?`,
+            [id]
+        );
+        if (result.affectedRows === 0) {
+            return res.status(404).json({ message: 'Proyek tidak ditemukan.' });
+        }
+        await logActivity(db, {
+            actorUserId: req.user?.id,
+            actorRole: req.user?.role || req.user?.posisi,
+            action: 'PROJECT_RESTORED',
+            entityType: 'proyek',
+            entityId: Number(id),
+            projectId: Number(id),
+            ipAddress: req.ip,
+        });
+        return res.json({ message: 'Proyek berhasil dipulihkan dan kembali aktif.' });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal memulihkan proyek.',
             error: error.message,
         });
     }
@@ -606,10 +913,31 @@ async function getProjectWorkspaceContext(req, res) {
     try {
         const [projectRows] = await db.query(
             `SELECT p.*,
+                    COALESCE(
+                        (SELECT COALESCE(u_mgr.nama, u_mgr.email)
+                         FROM project_members pm_mgr
+                         INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
+                         WHERE pm_mgr.project_id = p.id
+                           AND pm_mgr.status = 'active'
+                           AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
+                         ORDER BY pm_mgr.id ASC
+                         LIMIT 1),
+                        u_creator.nama
+                    ) AS pm_nama,
                     (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id AND pm.status = 'active') AS total_anggota,
-                    (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan
+                    (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan,
+                    (SELECT COUNT(*) FROM mos m WHERE m.proyek_id = p.id) AS total_mos,
+                    (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress,
+                    (SELECT COUNT(*) FROM progress_harian ph2 WHERE ph2.proyek_id = p.id AND ph2.dokumentasi IS NOT NULL AND TRIM(ph2.dokumentasi) <> '') AS total_dokumentasi,
+                    GREATEST(
+                        COALESCE((SELECT MAX(COALESCE(updated_at, created_at)) FROM progress_harian ph3 WHERE ph3.proyek_id = p.id), '1970-01-01'),
+                        COALESCE((SELECT MAX(COALESCE(updated_at, created_at)) FROM mos m2 WHERE m2.proyek_id = p.id), '1970-01-01'),
+                        COALESCE(p.created_at, '1970-01-01')
+                    ) AS last_activity_at
              FROM proyek p
+             LEFT JOIN users u_creator ON u_creator.id = p.created_by
              WHERE p.id = ?
+               AND p.deleted_at IS NULL
              LIMIT 1`,
             [id]
         );
@@ -619,6 +947,9 @@ async function getProjectWorkspaceContext(req, res) {
         }
 
         const project = projectRows[0];
+        if (project.last_activity_at && String(project.last_activity_at).startsWith('1970-01-01')) {
+            project.last_activity_at = project.created_at || null;
+        }
         const isSuper = isSuperAdminRole(req.user?.role);
 
         const posisi = isSuper
@@ -656,6 +987,27 @@ async function getProjectWorkspaceContext(req, res) {
             [id]
         );
 
+        let members = [];
+        try {
+            const [memberList] = await db.query(
+                `SELECT pm.id,
+                        pm.user_id,
+                        COALESCE(u.nama, u.email) AS nama,
+                        u.email,
+                        pm.role_code,
+                        pm.created_at
+                 FROM project_members pm
+                 INNER JOIN users u ON u.id = pm.user_id
+                 WHERE pm.project_id = ?
+                   AND pm.status = 'active'
+                 ORDER BY pm.id ASC`,
+                [id]
+            );
+            members = memberList;
+        } catch {
+            members = [];
+        }
+
         return res.json({
             data: {
                 project,
@@ -665,6 +1017,15 @@ async function getProjectWorkspaceContext(req, res) {
                 is_superadmin: isSuper,
                 permissions,
                 buildings,
+                members,
+                activity_summary: {
+                    total_anggota: Number(project.total_anggota || members.length || 0),
+                    total_bangunan: Number(project.total_bangunan || buildings.length || 0),
+                    total_mos: Number(project.total_mos || 0),
+                    total_progress: Number(project.total_progress || 0),
+                    total_dokumentasi: Number(project.total_dokumentasi || 0),
+                    last_activity_at: project.last_activity_at || project.created_at || null,
+                },
             },
         });
     } catch (error) {
@@ -721,6 +1082,7 @@ module.exports = {
     createProject,
     updateProject,
     deleteProject,
+    restoreProject,
     getProjectWorkspaceContext,
     removeProjectMember,
 };

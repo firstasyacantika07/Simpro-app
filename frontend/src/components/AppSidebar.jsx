@@ -5,6 +5,7 @@ import {
     Users,
     TrendingUp,
     Package,
+    Boxes,
     FileSpreadsheet,
     ClipboardCheck,
     History,
@@ -19,10 +20,12 @@ import {
     Clock,
     LogOut,
     ArrowLeftRight,
-    ChevronDown,
+    UserPen,
     X,
 } from 'lucide-react';
 import { useProjectWorkspace } from '../context/ProjectWorkspaceContext';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
+import { useProfileModal } from '../context/profileModalContext';
 import ProjectIdentityCard from './workspace/ProjectIdentityCard';
 import {
     getSuperAdminNavGroups,
@@ -37,6 +40,7 @@ const ICON_MAP = {
     Users,
     TrendingUp,
     Package,
+    Boxes,
     FileSpreadsheet,
     ClipboardCheck,
     History,
@@ -111,12 +115,12 @@ function WorkspaceSidebarContent({
                         </button>
                     )}
                     <Link
-                        to="/portal"
+                        to={isSuperAdminUser(currentUser) ? '/super-admin/dashboard' : '/portal'}
                         onClick={onCloseMobile}
                         className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#11192b] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-300 transition"
                     >
                         <ArrowLeftRight className="w-4 h-4 text-blue-400" />
-                        <span>Ganti Proyek</span>
+                        <span>{isSuperAdminUser(currentUser) ? 'Dashboard Super Admin' : 'Ganti Proyek'}</span>
                     </Link>
                 </div>
             }
@@ -168,6 +172,15 @@ function SidebarShell({
     children,
 }) {
     const profileUser = currentUser || { nama: 'Pengguna' };
+    const { openProfileModal } = useProfileModal();
+    const handleEditProfile = () => {
+        if (typeof onProfileClick === 'function') {
+            onProfileClick();
+        } else {
+            openProfileModal();
+        }
+        onCloseMobile?.();
+    };
 
     return (
         <>
@@ -233,61 +246,44 @@ function SidebarShell({
                 <div className="p-4 border-t border-slate-800/80 space-y-2.5">
                     {footerExtra}
 
-                    {onProfileClick ? (
-                        <button
-                            type="button"
-                            onClick={() => {
-                                onProfileClick();
-                                onCloseMobile?.();
-                            }}
-                            className="w-full bg-[#11192b] hover:bg-[#162036] border border-slate-800/90 rounded-xl p-2.5 flex items-center justify-between gap-2 transition cursor-pointer text-left"
-                        >
-                            <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                        type="button"
+                        onClick={handleEditProfile}
+                        className="w-full bg-[#11192b] hover:bg-[#162036] border border-slate-800/90 rounded-xl p-2.5 flex items-center justify-between gap-2 transition cursor-pointer text-left"
+                        title="Edit Profile / Profil Saya"
+                    >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            {profileUser.avatar ? (
+                                <img
+                                    src={profileUser.avatar}
+                                    alt={profileUser.nama || 'Avatar'}
+                                    className="w-8 h-8 rounded-full object-cover border border-slate-600/60 shrink-0"
+                                />
+                            ) : (
                                 <div className="w-8 h-8 rounded-full bg-slate-700/80 border border-slate-600/50 flex items-center justify-center text-xs font-bold text-white shrink-0">
                                     {(profileUser.nama || 'U').charAt(0).toUpperCase()}
                                 </div>
-                                <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-white truncate">
-                                        {profileUser.nama || 'Pengguna'}
-                                    </div>
-                                    <div className="text-[11px] text-slate-400 truncate">
-                                        {roleSubtitle}
-                                    </div>
-                                </div>
-                            </div>
-                            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                        </button>
-                    ) : (
-                        <div className="flex items-center justify-between gap-2 px-2 pt-1">
+                            )}
                             <div className="min-w-0">
                                 <div className="text-xs font-semibold text-white truncate">
                                     {profileUser.nama || 'Pengguna'}
                                 </div>
-                                <div className="text-[10px] text-slate-400 truncate">
+                                <div className="text-[11px] text-slate-400 truncate">
                                     {roleSubtitle || profileUser.email || ''}
                                 </div>
                             </div>
-                            <button
-                                type="button"
-                                onClick={onLogout}
-                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 transition cursor-pointer"
-                                title="Logout"
-                            >
-                                <LogOut className="w-4 h-4" />
-                            </button>
                         </div>
-                    )}
+                        <UserPen className="w-4 h-4 text-blue-400 shrink-0" />
+                    </button>
 
-                    {onProfileClick && (
-                        <button
-                            type="button"
-                            onClick={onLogout}
-                            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl bg-[#11192b]/70 hover:bg-red-500/10 border border-slate-800/80 hover:border-red-500/30 text-slate-300 hover:text-red-300 text-xs font-medium transition cursor-pointer"
-                        >
-                            <LogOut className="w-4 h-4 text-slate-400" />
-                            <span>Logout</span>
-                        </button>
-                    )}
+                    <button
+                        type="button"
+                        onClick={onLogout}
+                        className="w-full flex items-center gap-3 px-3.5 py-2 rounded-xl bg-[#11192b]/70 hover:bg-red-500/10 border border-slate-800/80 hover:border-red-500/30 text-slate-300 hover:text-red-300 text-xs font-medium transition cursor-pointer"
+                    >
+                        <LogOut className="w-4 h-4 text-slate-400" />
+                        <span>Logout</span>
+                    </button>
                 </div>
             </aside>
         </>
@@ -312,12 +308,15 @@ export default function AppSidebar({
     onCloseMobile,
     onLogout,
 }) {
+    const requestLogout = useLogoutConfirmation();
+    const resolvedOnLogout = onLogout || requestLogout;
+
     if (mode === 'workspace') {
         return (
             <WorkspaceSidebarContent
                 mobileOpen={mobileOpen}
                 onCloseMobile={onCloseMobile}
-                onLogout={onLogout}
+                onLogout={resolvedOnLogout}
                 onOpenNotifications={onOpenNotifications}
                 pendingCount={pendingCount}
             />
@@ -340,12 +339,11 @@ export default function AppSidebar({
         <SidebarShell
             mobileOpen={mobileOpen}
             onCloseMobile={onCloseMobile}
-            onLogout={onLogout}
+            onLogout={resolvedOnLogout}
             currentUser={currentUser}
             roleSubtitle={roleSubtitle}
             brandTo={isSuper && mode === 'superadmin' ? '/super-admin/dashboard' : '/portal'}
             onBrandClick={mode === 'superadmin' && onSelectTab ? () => onSelectTab('overview') : null}
-            onProfileClick={mode === 'superadmin' && onSelectTab ? () => onSelectTab('roles') : null}
         >
             <nav className="space-y-4">
                 {groups.map((grp) => (

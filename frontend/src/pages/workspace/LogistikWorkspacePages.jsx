@@ -1,8 +1,10 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
     Truck,
     Package,
     Plus,
+    Pencil,
     Trash2,
     UserPlus,
     Boxes,
@@ -19,6 +21,9 @@ import {
     Activity,
     Eye,
     BarChart3,
+    ChevronLeft,
+    ChevronRight,
+    AlertTriangle,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -35,18 +40,26 @@ import {
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import MaterialAutocompleteInput from '../../components/MaterialAutocompleteInput';
+import { useToast } from '../../context/toastContext';
 
 function formatTodayDate() {
     return new Date().toISOString().slice(0, 10);
 }
 
-function createLineItem(masterMaterials = []) {
-    const first = masterMaterials[0] || null;
+function normalizeMaterialLabel(value) {
+    return String(value || '')
+        .trim()
+        .replace(/\s+/g, ' ');
+}
+
+function createLineItem() {
     return {
         uid: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        kode_material: first ? first.kode_material || '' : '',
-        nama_material: first ? first.nama_material || '' : '',
-        satuan: first ? first.satuan || 'Unit' : 'Unit',
+        kode_material: '',
+        nama_material: '',
+        satuan: 'Unit',
         jumlah_material: '',
     };
 }
@@ -56,6 +69,9 @@ function normalizeSectionKey(rawSection = 'overview') {
     if (key === 'mos' || key === 'material-in' || key === 'incoming') return 'material-in';
     if (key === 'mos-history' || key === 'history') return 'mos-history';
     if (key === 'mos-recap' || key === 'recap') return 'mos-recap';
+    if (key === 'materials' || key === 'material-crud' || key === 'kelola-material') {
+        return 'materials';
+    }
     if (key === 'project-access' || key === 'project-info' || key === 'projects') {
         return 'project-access';
     }
@@ -63,25 +79,36 @@ function normalizeSectionKey(rawSection = 'overview') {
     return 'overview';
 }
 
+const COMMON_MATERIAL_UNITS = [
+    'Unit',
+    'Sak',
+    'Batang',
+    'Kg',
+    'Ton',
+    'M3',
+    'M2',
+    'M',
+    'Liter',
+    'Pcs',
+    'Box',
+    'Set',
+    'Roll',
+    'Lembar',
+];
+
 export default function LogistikWorkspacePages({ section = 'overview' }) {
-    const { projectId, project, buildings } = useProjectWorkspace();
+    const { projectId, project, buildings, members, activitySummary } = useProjectWorkspace();
 
     const activeSection = normalizeSectionKey(section);
 
     const [assignedProjects, setAssignedProjects] = useState([]);
     const [mosRows, setMosRows] = useState([]);
     const [suppliers, setSuppliers] = useState([]);
-    const [materials, setMaterials] = useState([]);
-    const [categories, setCategories] = useState([
-        'Material Utama',
-        'Struktur',
-        'Arsitektur',
-        'MEP & Finishing',
-    ]);
 
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [feedback, setFeedback] = useState({ type: '', text: '' });
+    const { showSuccess, showWarning, showInfo, notifyApiError } = useToast();
 
     // 3. Material Incoming form state
     const [tanggalKedatangan, setTanggalKedatangan] = useState(() => formatTodayDate());
@@ -89,7 +116,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     const [noSuratJalan, setNoSuratJalan] = useState('');
     const [keterangan, setKeterangan] = useState('');
     const [dokumentasiFiles, setDokumentasiFiles] = useState([]);
-    const [lineItems, setLineItems] = useState(() => [createLineItem([])]);
+    const [lineItems, setLineItems] = useState(() => [createLineItem()]);
 
     // 6. Inline Quick-Add Supplier Modal state
     const [showSupplierModal, setShowSupplierModal] = useState(false);
@@ -100,16 +127,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     });
     const [savingSupplier, setSavingSupplier] = useState(false);
 
-    // 6. Inline Quick-Add Material & Category Modal state
-    const [showMaterialModal, setShowMaterialModal] = useState(false);
-    const [materialForm, setMaterialForm] = useState({
-        kode_material: '',
-        nama_material: '',
-        satuan: 'Zak',
-        kategori: 'Material Utama',
-    });
-    const [newCategoryInput, setNewCategoryInput] = useState('');
-    const [savingMaterial, setSavingMaterial] = useState(false);
+    const [materialsRefreshKey, setMaterialsRefreshKey] = useState(0);
 
     // 4. MOS History filter & detail modal state
     const [searchMaterialQuery, setSearchMaterialQuery] = useState('');
@@ -117,17 +135,211 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     const [dateFrom, setDateFrom] = useState('');
     const [dateTo, setDateTo] = useState('');
     const [selectedTransaction, setSelectedTransaction] = useState(null);
+    const [mosRecapBackend, setMosRecapBackend] = useState([]);
+    const [loadingRecap, setLoadingRecap] = useState(false);
+
+    // Kelola Material (berbasis tabel mos) state
+    const [kmViewMode, setKmViewMode] = useState('transactions');
+    const [kmSearchInput, setKmSearchInput] = useState('');
+    const [kmSearch, setKmSearch] = useState('');
+    const [kmProjectFilter, setKmProjectFilter] = useState(() =>
+        projectId ? String(projectId) : 'all'
+    );
+    const [kmPage, setKmPage] = useState(1);
+    const [kmRecapRows, setKmRecapRows] = useState([]);
+    const [kmRecapPagination, setKmRecapPagination] = useState({
+        page: 1,
+        limit: 10,
+        total: 0,
+        total_pages: 1,
+    });
+    const [kmTxRows, setKmTxRows] = useState([]);
+    const [kmTxPagination, setKmTxPagination] = useState({
+        page: 1,
+        limit: 10,
+        total: 0,
+        total_pages: 1,
+    });
+    const [kmLoading, setKmLoading] = useState(false);
+
+    // Kelola Material modals state
+    const [kmGroupModal, setKmGroupModal] = useState({
+        open: false,
+        group: null,
+        rows: [],
+        loading: false,
+    });
+
+    const [kmEditTx, setKmEditTx] = useState(null);
+    const [kmEditForm, setKmEditForm] = useState({
+        proyek_id: '',
+        nama_material: '',
+        kode_material: '',
+        satuan: 'Unit',
+        jumlah_masuk: '',
+        jumlah_terpakai: '0',
+        tanggal_masuk: formatTodayDate(),
+        supplier_id: '',
+        no_surat_jalan: '',
+        keterangan: '',
+    });
+    const [kmSubmittingEdit, setKmSubmittingEdit] = useState(false);
+
+    const [kmDeleteTx, setKmDeleteTx] = useState(null);
+    const [kmSubmittingDelete, setKmSubmittingDelete] = useState(false);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setKmSearch(kmSearchInput.trim());
+            setKmPage(1);
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [kmSearchInput]);
+
+    const loadKelolaMaterialData = useCallback(async () => {
+        if (activeSection !== 'materials') return;
+        setKmLoading(true);
+        try {
+            const baseParams = new URLSearchParams();
+            if (kmProjectFilter && kmProjectFilter !== 'all') {
+                baseParams.set('proyek_id', String(kmProjectFilter));
+            }
+            if (kmSearch) {
+                baseParams.set('q', kmSearch);
+            }
+            baseParams.set('page', String(kmPage));
+            baseParams.set('limit', '10');
+
+            if (kmViewMode === 'recap') {
+                const res = await apiClient.get(
+                    `/api/fitur/mos/recap?${baseParams.toString()}`
+                );
+                const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+                const pag = res.data?.pagination || {
+                    page: 1,
+                    limit: 10,
+                    total: rows.length,
+                    total_pages: 1,
+                };
+                setKmRecapRows(rows);
+                setKmRecapPagination(pag);
+            } else {
+                const res = await apiClient.get(
+                    `/api/fitur/mos/transactions?${baseParams.toString()}`
+                );
+                const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+                const pag = res.data?.pagination || {
+                    page: 1,
+                    limit: 10,
+                    total: rows.length,
+                    total_pages: 1,
+                };
+                setKmTxRows(rows);
+                setKmTxPagination(pag);
+            }
+        } catch (err) {
+            notifyApiError(err, 'Gagal memuat data material MOS dari server.');
+        } finally {
+            setKmLoading(false);
+        }
+    }, [activeSection, kmViewMode, kmProjectFilter, kmSearch, kmPage, notifyApiError]);
+
+    useEffect(() => {
+        loadKelolaMaterialData();
+    }, [loadKelolaMaterialData]);
+
+    const openGroupTransactionsModal = useCallback(
+        async (recapRow) => {
+            if (!recapRow) return;
+            setKmGroupModal({
+                open: true,
+                group: recapRow,
+                rows: [],
+                loading: true,
+            });
+            try {
+                const params = new URLSearchParams();
+                params.set('proyek_id', String(recapRow.proyek_id));
+                params.set('nama_material', recapRow.nama_material || '');
+                params.set('kode_material', recapRow.kode_material || '-');
+                params.set('satuan', recapRow.satuan || 'Unit');
+                params.set('limit', '100');
+
+                const res = await apiClient.get(
+                    `/api/fitur/mos/transactions?${params.toString()}`
+                );
+                const txList = Array.isArray(res.data?.data) ? res.data.data : [];
+                setKmGroupModal({
+                    open: true,
+                    group: recapRow,
+                    rows: txList,
+                    loading: false,
+                });
+            } catch (err) {
+                notifyApiError(err, 'Gagal memuat rincian transaksi material.');
+                setKmGroupModal((prev) => ({ ...prev, loading: false }));
+            }
+        },
+        [notifyApiError]
+    );
+
+    const handleOpenKmEdit = (txRow) => {
+        if (!txRow) return;
+        const dateVal = String(
+            txRow.tanggal_masuk || txRow.tanggal_update || formatTodayDate()
+        ).slice(0, 10);
+        setKmEditTx(txRow);
+        setKmEditForm({
+            proyek_id: String(txRow.proyek_id || projectId || ''),
+            nama_material: txRow.nama_material || '',
+            kode_material: txRow.kode_material || '',
+            satuan: txRow.satuan || 'Unit',
+            jumlah_masuk: String(txRow.jumlah_masuk ?? txRow.jumlah ?? ''),
+            jumlah_terpakai: String(txRow.jumlah_terpakai ?? 0),
+            tanggal_masuk: dateVal,
+            supplier_id: txRow.supplier_id ? String(txRow.supplier_id) : '',
+            no_surat_jalan: txRow.no_surat_jalan || '',
+            keterangan: txRow.keterangan || '',
+        });
+    };
+
+    const loadMosRecap = useCallback(async () => {
+        if (!projectId) return;
+        setLoadingRecap(true);
+        try {
+            const params = new URLSearchParams();
+            params.set('proyek_id', String(projectId));
+            if (dateFrom) params.set('date_from', dateFrom);
+            if (dateTo) params.set('date_to', dateTo);
+            if (supplierFilter) params.set('supplier_id', supplierFilter);
+            if (searchMaterialQuery.trim()) params.set('q', searchMaterialQuery.trim());
+
+            const res = await apiClient.get(`/api/fitur/mos/recap?${params.toString()}`);
+            const list = Array.isArray(res.data?.data) ? res.data.data : [];
+            setMosRecapBackend(list);
+        } catch {
+            setMosRecapBackend([]);
+        } finally {
+            setLoadingRecap(false);
+        }
+    }, [projectId, dateFrom, dateTo, supplierFilter, searchMaterialQuery]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            loadMosRecap();
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [loadMosRecap]);
 
     const loadLogistikData = useCallback(async () => {
         if (!projectId) return;
         setLoading(true);
         try {
-            const [mosRes, supRes, matRes, projRes] = await Promise.all([
+            const [mosRes, supRes, projRes] = await Promise.all([
                 apiClient
                     .get(`/api/fitur/mos?proyek_id=${encodeURIComponent(projectId)}`)
                     .catch(() => ({ data: [] })),
                 apiClient.get('/api/fitur/suppliers').catch(() => ({ data: { data: [] } })),
-                apiClient.get('/api/fitur/materials').catch(() => ({ data: { data: [] } })),
                 apiClient.get('/api/proyek').catch(() => ({ data: [] })),
             ]);
 
@@ -141,11 +353,6 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 : Array.isArray(supRes.data)
                   ? supRes.data
                   : [];
-            const rawMat = Array.isArray(matRes.data?.data)
-                ? matRes.data.data
-                : Array.isArray(matRes.data)
-                  ? matRes.data
-                  : [];
             const rawProj = Array.isArray(projRes.data?.data)
                 ? projRes.data.data
                 : Array.isArray(projRes.data)
@@ -154,16 +361,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
             setMosRows(rawMos);
             setSuppliers(rawSup);
-            setMaterials(rawMat);
             setAssignedProjects(rawProj);
-
-            setCategories((prev) => {
-                const set = new Set(prev);
-                rawMat.forEach((m) => {
-                    if (m?.kategori) set.add(String(m.kategori).trim());
-                });
-                return Array.from(set).filter(Boolean);
-            });
         } finally {
             setLoading(false);
         }
@@ -176,8 +374,137 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         setDateFrom('');
         setDateTo('');
         setSelectedTransaction(null);
+        setKmProjectFilter((prev) =>
+            prev === 'all' ? 'all' : String(projectId || prev || 'all')
+        );
         loadLogistikData();
     }, [projectId, loadLogistikData]);
+
+    const refreshAllMaterialViews = useCallback(
+        async (reopenGroup = null) => {
+            setMaterialsRefreshKey((k) => k + 1);
+            await Promise.all([
+                loadLogistikData(),
+                loadMosRecap(),
+                loadKelolaMaterialData(),
+            ]);
+            if (reopenGroup) {
+                const params = new URLSearchParams();
+                params.set('proyek_id', String(reopenGroup.proyek_id));
+                params.set('nama_material', reopenGroup.nama_material || '');
+                params.set('kode_material', reopenGroup.kode_material || '-');
+                params.set('satuan', reopenGroup.satuan || 'Unit');
+                params.set('limit', '100');
+                try {
+                    const res = await apiClient.get(
+                        `/api/fitur/mos/transactions?${params.toString()}`
+                    );
+                    const txList = Array.isArray(res.data?.data) ? res.data.data : [];
+                    if (txList.length === 0) {
+                        setKmGroupModal({ open: false, group: null, rows: [], loading: false });
+                    } else {
+                        setKmGroupModal({
+                            open: true,
+                            group: reopenGroup,
+                            rows: txList,
+                            loading: false,
+                        });
+                    }
+                } catch {
+                    setKmGroupModal((prev) => ({ ...prev, loading: false }));
+                }
+            }
+        },
+        [loadLogistikData, loadMosRecap, loadKelolaMaterialData]
+    );
+
+    const handleSubmitKmEdit = async (e) => {
+        e.preventDefault();
+        if (!kmEditTx) return;
+        const targetProyekId = Number(kmEditForm.proyek_id);
+        const nama = normalizeMaterialLabel(kmEditForm.nama_material);
+        const satuan = normalizeMaterialLabel(kmEditForm.satuan);
+        const masuk = Number(kmEditForm.jumlah_masuk);
+        const terpakai = Number(kmEditForm.jumlah_terpakai || 0);
+
+        if (!Number.isInteger(targetProyekId) || targetProyekId <= 0) {
+            showWarning('Proyek tidak valid.');
+            return;
+        }
+        if (!nama) {
+            showWarning('Nama material wajib diisi.');
+            return;
+        }
+        if (!satuan) {
+            showWarning('Satuan wajib diisi.');
+            return;
+        }
+        if (!Number.isFinite(masuk) || masuk <= 0) {
+            showWarning('Jumlah masuk harus lebih dari 0.');
+            return;
+        }
+        if (!Number.isFinite(terpakai) || terpakai < 0) {
+            showWarning('Jumlah terpakai tidak valid.');
+            return;
+        }
+        if (terpakai > masuk) {
+            showWarning(
+                `Jumlah terpakai (${terpakai}) tidak boleh melebihi jumlah masuk (${masuk}).`
+            );
+            return;
+        }
+
+        const selectedSup = suppliers.find(
+            (s) => String(s.id) === String(kmEditForm.supplier_id)
+        );
+
+        setKmSubmittingEdit(true);
+        try {
+            const res = await apiClient.put(`/api/fitur/mos/${kmEditTx.id}`, {
+                proyek_id: targetProyekId,
+                nama_material: nama,
+                kode_material: kmEditForm.kode_material.trim() || null,
+                satuan,
+                jumlah_masuk: masuk,
+                jumlah_terpakai: terpakai,
+                tanggal_masuk: kmEditForm.tanggal_masuk,
+                tanggal_update: kmEditForm.tanggal_masuk,
+                supplier_id: kmEditForm.supplier_id ? Number(kmEditForm.supplier_id) : null,
+                nama_supplier: selectedSup ? selectedSup.nama_supplier : null,
+                no_surat_jalan: kmEditForm.no_surat_jalan.trim() || null,
+                keterangan: kmEditForm.keterangan.trim() || null,
+            });
+            showSuccess(
+                res.data?.message || `Transaksi "${nama}" (#${kmEditTx.id}) berhasil diperbarui.`
+            );
+            const activeGroup = kmGroupModal.open ? kmGroupModal.group : null;
+            setKmEditTx(null);
+            await refreshAllMaterialViews(activeGroup);
+        } catch (err) {
+            notifyApiError(err, 'Gagal memperbarui transaksi material MOS.');
+        } finally {
+            setKmSubmittingEdit(false);
+        }
+    };
+
+    const handleConfirmKmDelete = async () => {
+        if (!kmDeleteTx) return;
+        setKmSubmittingDelete(true);
+        try {
+            const res = await apiClient.delete(`/api/fitur/mos/${kmDeleteTx.id}`);
+            showSuccess(
+                res.data?.message ||
+                    `Transaksi "${kmDeleteTx.nama_material}" (#${kmDeleteTx.id}) berhasil dihapus.`
+            );
+            const activeGroup = kmGroupModal.open ? kmGroupModal.group : null;
+            setKmDeleteTx(null);
+            await refreshAllMaterialViews(activeGroup);
+        } catch (err) {
+            notifyApiError(err, 'Gagal menghapus transaksi material MOS.');
+        } finally {
+            setKmSubmittingDelete(false);
+        }
+    };
 
     const enrichedMos = useMemo(() => {
         return mosRows.map((row) => {
@@ -225,12 +552,29 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         });
     }, [mosRows]);
 
-    // 5. MOS Recap per proyek & berdasarkan jenis material
+    // 5. MOS Recap per proyek & berdasarkan jenis material + satuan
     const mosRecap = useMemo(() => {
+        if (mosRecapBackend.length > 0 && !dateFrom && !dateTo && !supplierFilter && !searchMaterialQuery.trim()) {
+            return mosRecapBackend.map((r) => ({
+                key: r.key,
+                proyek_id: r.proyek_id || projectId,
+                proyek_nama: r.nama_proyek || project?.nama_proyek || `Proyek #${projectId}`,
+                kode_material: r.kode_material || '-',
+                nama_material: r.nama_material || 'Material',
+                satuan: r.satuan || 'Unit',
+                total_masuk: Number(r.total_jumlah_masuk || 0),
+                total_terpakai: Number(r.total_jumlah_terpakai || 0),
+                has_usage_data: Number(r.total_jumlah_terpakai || 0) > 0,
+                sisa: Number(r.total_sisa || 0),
+                transaksi_count: Number(r.transaksi_count || 0),
+            }));
+        }
+
         const map = new Map();
         enrichedMos.forEach((r) => {
             const projKey = String(r.proyek_id || projectId || '');
-            const matKey = `${String(r.kode_material || '').trim().toLowerCase()}|${String(
+            const kodeKey = String(r.kode_material || '').trim().toUpperCase();
+            const matKey = `${kodeKey}|${String(
                 r.nama_material || ''
             )
                 .trim()
@@ -266,7 +610,47 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         });
 
         return Array.from(map.values());
-    }, [enrichedMos, projectId, project?.nama_proyek]);
+    }, [mosRecapBackend, enrichedMos, projectId, project?.nama_proyek, dateFrom, dateTo, supplierFilter, searchMaterialQuery]);
+
+    // Rekap MOS terfilter (dari endpoint SQL GROUP BY backend atau fallback lokal jika filter client)
+    const filteredRecapRows = useMemo(() => {
+        if (mosRecapBackend.length > 0) {
+            return mosRecapBackend.map((r) => ({
+                key: r.key,
+                proyek_id: r.proyek_id || projectId,
+                proyek_nama: r.nama_proyek || project?.nama_proyek || `Proyek #${projectId}`,
+                kode_material: r.kode_material || '-',
+                nama_material: r.nama_material || 'Material',
+                satuan: r.satuan || 'Unit',
+                total_masuk: Number(r.total_jumlah_masuk || 0),
+                total_terpakai: Number(r.total_jumlah_terpakai || 0),
+                has_usage_data: Number(r.total_jumlah_terpakai || 0) > 0,
+                sisa: Number(r.total_sisa || 0),
+                transaksi_count: Number(r.transaksi_count || 0),
+            }));
+        }
+        return [];
+    }, [mosRecapBackend, projectId, project?.nama_proyek]);
+
+    const recapTotalsByUnit = useMemo(() => {
+        const unitMap = new Map();
+        filteredRecapRows.forEach((m) => {
+            const unit = String(m.satuan || 'Unit').trim() || 'Unit';
+            const curr = unitMap.get(unit.toLowerCase()) || {
+                satuan: unit,
+                total_masuk: 0,
+                total_terpakai: 0,
+                total_sisa: 0,
+                jenis_count: 0,
+            };
+            curr.total_masuk += Number(m.total_masuk || 0);
+            curr.total_terpakai += Number(m.total_terpakai || 0);
+            curr.total_sisa += Number(m.sisa || 0);
+            curr.jenis_count += 1;
+            unitMap.set(unit.toLowerCase(), curr);
+        });
+        return Array.from(unitMap.values());
+    }, [filteredRecapRows]);
 
     // Ringkasan & grafik analitik
     const summary = useMemo(() => {
@@ -340,7 +724,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     }, [enrichedMos, searchMaterialQuery, supplierFilter, dateFrom, dateTo]);
 
     const addLineItem = () => {
-        setLineItems((prev) => [...prev, createLineItem(materials)]);
+        setLineItems((prev) => [...prev, createLineItem()]);
     };
 
     const removeLineItem = (uid) => {
@@ -352,31 +736,17 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         setLineItems((prev) =>
             prev.map((item) => {
                 if (item.uid !== uid) return item;
-                if (field === 'master_material_id') {
-                    const selected = materials.find((m) => String(m.id) === String(value));
-                    if (!selected) return item;
+                if (field === 'master_material_object' && value && typeof value === 'object') {
                     return {
                         ...item,
-                        kode_material: selected.kode_material || '',
-                        nama_material: selected.nama_material || '',
-                        satuan: selected.satuan || 'Unit',
+                        kode_material: value.kode_material || '',
+                        nama_material: value.nama_material || '',
+                        satuan: value.satuan || 'Unit',
                     };
                 }
                 return { ...item, [field]: value };
             })
         );
-    };
-
-    // 6. Tambah Kategori Baru (tanpa duplikasi)
-    const handleAddCategory = () => {
-        const clean = newCategoryInput.trim();
-        if (!clean) return;
-        const existing = categories.find((c) => c.toLowerCase() === clean.toLowerCase());
-        if (!existing) {
-            setCategories((prev) => [...prev, clean]);
-        }
-        setMaterialForm((prev) => ({ ...prev, kategori: existing || clean }));
-        setNewCategoryInput('');
     };
 
     // 6. Quick-Add Supplier Baru (cegah duplikat & otomatis pilih)
@@ -392,10 +762,12 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             setSupplierId(String(existing.id));
             setSupplierForm({ nama_supplier: '', kontak: '', alamat: '' });
             setShowSupplierModal(false);
+            const infoMsg = `Supplier "${existing.nama_supplier}" sudah terdaftar dan otomatis dipilih.`;
             setFeedback({
                 type: 'success',
-                text: `Supplier "${existing.nama_supplier}" sudah terdaftar dan otomatis dipilih.`,
+                text: infoMsg,
             });
+            showInfo(infoMsg);
             return;
         }
 
@@ -414,107 +786,21 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             if (created?.id) {
                 setSupplierId(String(created.id));
             }
+            const okMsg = res.data?.message || 'Supplier baru berhasil ditambahkan dan dipilih.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Supplier baru berhasil ditambahkan dan dipilih.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menambahkan supplier baru.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menambahkan supplier baru.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSavingSupplier(false);
-        }
-    };
-
-    // 6. Quick-Add Material Baru (cegah duplikat & otomatis pilih pada form)
-    const handleQuickAddMaterial = async (e) => {
-        e.preventDefault();
-        const cleanName = materialForm.nama_material.trim();
-        const cleanSatuan = materialForm.satuan.trim();
-        if (!cleanName || !cleanSatuan) {
-            setFeedback({
-                type: 'error',
-                text: 'Nama material dan satuan wajib diisi.',
-            });
-            return;
-        }
-
-        const existing = materials.find(
-            (m) =>
-                String(m.nama_material || '').trim().toLowerCase() === cleanName.toLowerCase() &&
-                String(m.satuan || '').trim().toLowerCase() === cleanSatuan.toLowerCase()
-        );
-        if (existing) {
-            setMaterialForm({
-                kode_material: '',
-                nama_material: '',
-                satuan: 'Zak',
-                kategori: categories[0] || 'Material Utama',
-            });
-            setShowMaterialModal(false);
-            setLineItems((prev) => [
-                ...prev,
-                {
-                    uid: `${Date.now()}-dupmat`,
-                    kode_material: existing.kode_material || '',
-                    nama_material: existing.nama_material,
-                    satuan: existing.satuan || 'Unit',
-                    jumlah_material: '',
-                },
-            ]);
-            setFeedback({
-                type: 'success',
-                text: `Material "${existing.nama_material}" sudah tersedia dan otomatis dipilih pada form.`,
-            });
-            return;
-        }
-
-        setSavingMaterial(true);
-        setFeedback({ type: '', text: '' });
-        try {
-            const res = await apiClient.post('/api/fitur/materials/quick-add', {
-                kode_material: materialForm.kode_material.trim() || null,
-                nama_material: cleanName,
-                satuan: cleanSatuan,
-                kategori: materialForm.kategori.trim() || null,
-            });
-            const created = res.data?.data;
-            setMaterialForm({
-                kode_material: '',
-                nama_material: '',
-                satuan: 'Zak',
-                kategori: categories[0] || 'Material Utama',
-            });
-            setShowMaterialModal(false);
-            await loadLogistikData();
-            const picked = created || {
-                kode_material: materialForm.kode_material.trim(),
-                nama_material: cleanName,
-                satuan: cleanSatuan,
-            };
-            setLineItems((prev) => [
-                ...prev,
-                {
-                    uid: `${Date.now()}-newmat`,
-                    kode_material: picked.kode_material || '',
-                    nama_material: picked.nama_material || cleanName,
-                    satuan: picked.satuan || cleanSatuan,
-                    jumlah_material: '',
-                },
-            ]);
-            setFeedback({
-                type: 'success',
-                text: res.data?.message || 'Material baru berhasil ditambahkan dan dipilih pada form.',
-            });
-        } catch (err) {
-            setFeedback({
-                type: 'error',
-                text: err?.response?.data?.message || 'Gagal menambahkan material baru.',
-            });
-        } finally {
-            setSavingMaterial(false);
         }
     };
 
@@ -528,26 +814,34 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         const numericProjectId = Number(projectId);
 
         if (!numericProjectId || !Number.isFinite(numericProjectId)) {
-            setFeedback({ type: 'error', text: 'Proyek penugasan tidak valid.' });
+            const msg = 'Proyek penugasan tidak valid.';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
         if (assignedProjectIds.size > 0 && !assignedProjectIds.has(numericProjectId)) {
+            const msg = 'Proyek yang dipilih tidak sesuai dengan penugasan Anda.';
             setFeedback({
                 type: 'error',
-                text: 'Proyek yang dipilih tidak sesuai dengan penugasan Anda.',
+                text: msg,
             });
+            showWarning(msg);
             return;
         }
 
         if (!tanggalKedatangan || Number.isNaN(Date.parse(tanggalKedatangan))) {
-            setFeedback({ type: 'error', text: 'Tanggal kedatangan harus valid.' });
+            const msg = 'Tanggal kedatangan harus valid.';
+            setFeedback({ type: 'error', text: msg });
+            showWarning(msg);
             return;
         }
 
         if (supplierId) {
             const isValidSupplier = suppliers.some((s) => String(s.id) === String(supplierId));
             if (!isValidSupplier) {
-                setFeedback({ type: 'error', text: 'Supplier yang dipilih tidak valid.' });
+                const msg = 'Supplier yang dipilih tidak valid.';
+                setFeedback({ type: 'error', text: msg });
+                showWarning(msg);
                 return;
             }
         }
@@ -559,24 +853,30 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             const qty = Number(item.jumlah_material);
 
             if (!nama) {
+                const msg = `Nama material pada baris #${i + 1} wajib diisi.`;
                 setFeedback({
                     type: 'error',
-                    text: `Nama material pada baris #${i + 1} wajib diisi.`,
+                    text: msg,
                 });
+                showWarning(msg);
                 return;
             }
             if (!satuan) {
+                const msg = `Satuan pada baris #${i + 1} wajib diisi.`;
                 setFeedback({
                     type: 'error',
-                    text: `Satuan pada baris #${i + 1} wajib diisi.`,
+                    text: msg,
                 });
+                showWarning(msg);
                 return;
             }
             if (!Number.isFinite(qty) || qty <= 0) {
+                const msg = `Jumlah material pada baris #${i + 1} harus berupa angka positif (> 0).`;
                 setFeedback({
                     type: 'error',
-                    text: `Jumlah material pada baris #${i + 1} harus berupa angka positif (> 0).`,
+                    text: msg,
                 });
+                showWarning(msg);
                 return;
             }
         }
@@ -596,13 +896,38 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 no_surat_jalan: noSuratJalan.trim() || null,
                 keterangan: keterangan.trim() || null,
                 dokumentasi_names: dokumentasiFiles.map((f) => f.name),
-                items: lineItems.map((it) => ({
-                    kode_material: it.kode_material.trim() || null,
-                    nama_material: it.nama_material.trim(),
-                    satuan: it.satuan.trim(),
-                    jumlah_material: Number(it.jumlah_material),
-                    jumlah_masuk: Number(it.jumlah_material),
-                })),
+                items: lineItems.map((it) => {
+                    const normalizedInputName = normalizeMaterialLabel(it.nama_material);
+                    const normalizedInputSatuan = normalizeMaterialLabel(it.satuan);
+                    const matchedMos =
+                        mosRows.find(
+                            (m) =>
+                                normalizeMaterialLabel(m.nama_material).toLowerCase() ===
+                                    normalizedInputName.toLowerCase() &&
+                                (!normalizedInputSatuan ||
+                                    normalizeMaterialLabel(m.satuan).toLowerCase() ===
+                                        normalizedInputSatuan.toLowerCase())
+                        ) ||
+                        mosRows.find(
+                            (m) =>
+                                normalizeMaterialLabel(m.nama_material).toLowerCase() ===
+                                normalizedInputName.toLowerCase()
+                        );
+                    const resolvedName = matchedMos
+                        ? normalizeMaterialLabel(matchedMos.nama_material)
+                        : normalizedInputName;
+                    const resolvedCode =
+                        it.kode_material.trim() || matchedMos?.kode_material || null;
+                    const resolvedSatuan =
+                        normalizedInputSatuan || matchedMos?.satuan || 'Unit';
+                    return {
+                        kode_material: resolvedCode,
+                        nama_material: resolvedName,
+                        satuan: resolvedSatuan,
+                        jumlah_material: Number(it.jumlah_material),
+                        jumlah_masuk: Number(it.jumlah_material),
+                    };
+                }),
             };
 
             const res = await apiClient.post('/api/fitur/mos/incoming-batch', payload);
@@ -610,21 +935,26 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             setNoSuratJalan('');
             setKeterangan('');
             setDokumentasiFiles([]);
-            setLineItems([createLineItem(materials)]);
+            setLineItems([createLineItem()]);
+            setMaterialsRefreshKey((k) => k + 1);
+            const okMsg =
+                res.data?.message ||
+                'Penerimaan material berhasil disimpan ke database.';
             setFeedback({
                 type: 'success',
-                text:
-                    res.data?.message ||
-                    'Penerimaan material berhasil disimpan ke database.',
+                text: okMsg,
             });
-            await loadLogistikData();
+            showSuccess(okMsg);
+            await Promise.all([loadLogistikData(), loadMosRecap()]);
         } catch (err) {
+            const errMsg =
+                err?.response?.data?.message ||
+                'Gagal menyimpan data penerimaan material.';
             setFeedback({
                 type: 'error',
-                text:
-                    err?.response?.data?.message ||
-                    'Gagal menyimpan data penerimaan material.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSubmitting(false);
         }
@@ -637,19 +967,6 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
     return (
         <div className="space-y-6">
-            {feedback.text && (
-                <div
-                    role="status"
-                    className={`px-4 py-3 rounded-xl text-xs border ${
-                        feedback.type === 'error'
-                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    }`}
-                >
-                    {feedback.text}
-                </div>
-            )}
-
             {/* 1. DASHBOARD OVERVIEW */}
             {activeSection === 'overview' && (
                 <div className="space-y-6">
@@ -874,95 +1191,373 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 </div>
             )}
 
-            {/* 2. PROJECT ACCESS */}
+            {/* 2. PROJECT ACCESS / INFORMASI PROYEK */}
             {activeSection === 'project-access' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
-                        <div className="flex items-center gap-2 text-white font-bold text-sm">
-                            <Building2 className="w-4 h-4 text-cyan-400" />
-                            <span>Informasi Proyek &amp; Penugasan</span>
+                <ProjectInfoSummaryGrid
+                    project={project}
+                    projectId={projectId}
+                    buildings={buildings}
+                    members={members}
+                    activitySummary={activitySummary}
+                    assignedProjects={assignedProjects}
+                />
+            )}
+
+            {/* 2B. KELOLA MATERIAL (BERBASIS TABEL MOS) */}
+            {activeSection === 'materials' && (
+                <div className="space-y-5">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                            <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
+                                <Boxes className="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h2 className="text-base font-bold text-white">
+                                    Kelola Material Proyek (MOS)
+                                </h2>
+                                <p className="text-xs text-slate-400 mt-0.5">
+                                    Kelola perubahan atau penghapusan per transaksi material pada tabel MOS. Penambahan material baru dilakukan melalui menu Material Masuk.
+                                </p>
+                            </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Nama Proyek</div>
-                                <div className="text-sm font-bold text-white mt-1">
-                                    {project?.nama_proyek || `Proyek #${projectId}`}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <div className="text-slate-400">Status</div>
-                                <div className="text-sm font-bold text-emerald-400 mt-1">
-                                    {project?.status || 'Berjalan'}
-                                </div>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 sm:col-span-2">
-                                <div className="text-slate-400">Lokasi</div>
-                                <div className="text-slate-200 mt-1">{project?.lokasi || '-'}</div>
-                            </div>
-                        </div>
-
-                        <div className="space-y-2 pt-2">
-                            <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                                Proyek yang Ditugaskan
-                            </div>
-                            {(assignedProjects.length > 0
-                                ? assignedProjects
-                                : [project].filter(Boolean)
-                            ).map((p) => (
-                                <div
-                                    key={p.id || projectId}
-                                    className="flex items-center justify-between bg-[#131c2e] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
-                                >
-                                    <span className="font-medium text-white">
-                                        {p.nama_proyek || `Proyek #${projectId}`}
-                                    </span>
-                                    <span className="text-cyan-400 text-[11px]">
-                                        {Number(p.id) === Number(projectId)
-                                            ? 'Aktif'
-                                            : p.status || 'Ditugaskan'}
-                                    </span>
-                                </div>
-                            ))}
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => loadKelolaMaterialData()}
+                                disabled={kmLoading}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-medium text-slate-200 cursor-pointer"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${kmLoading ? 'animate-spin' : ''}`} />
+                                <span>Refresh</span>
+                            </button>
                         </div>
                     </div>
 
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-bold text-white">
-                                Master Material Proyek ({materials.length})
-                            </h3>
-                            <span className="text-[11px] text-slate-400">
-                                {(buildings || []).length} zona
-                            </span>
+                    {/* Filter, Pencarian, dan Mode Tampilan */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex flex-col sm:flex-row flex-1 gap-3">
+                            <div className="relative flex-1 min-w-[220px]">
+                                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                    type="text"
+                                    value={kmSearchInput}
+                                    onChange={(e) => setKmSearchInput(e.target.value)}
+                                    placeholder="Cari nama material, kode material, atau surat jalan..."
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
+                                />
+                            </div>
+
+                            <select
+                                value={kmProjectFilter}
+                                onChange={(e) => {
+                                    setKmProjectFilter(e.target.value);
+                                    setKmPage(1);
+                                }}
+                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none sm:w-64"
+                            >
+                                <option value="all">Semua Proyek Penugasan</option>
+                                {(assignedProjects.length > 0
+                                    ? assignedProjects
+                                    : [project].filter(Boolean)
+                                ).map((p) => (
+                                    <option key={p.id} value={String(p.id)}>
+                                        {p.nama_proyek || `Proyek #${p.id}`}
+                                    </option>
+                                ))}
+                            </select>
                         </div>
 
-                        <div className="space-y-2 max-h-80 overflow-y-auto">
-                            {materials.map((m) => (
-                                <div
-                                    key={m.id}
-                                    className="flex items-center justify-between bg-[#131c2e] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
-                                >
-                                    <div>
-                                        <div className="font-medium text-white">
-                                            {m.nama_material}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 font-mono">
-                                            {m.kode_material || '-'} • {m.kategori || 'Umum'}
-                                        </div>
-                                    </div>
-                                    <span className="text-emerald-400 font-semibold">
-                                        {m.satuan || 'Unit'}
-                                    </span>
+                        <div className="inline-flex p-1 rounded-xl bg-[#131c2e] border border-slate-800 self-start">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setKmViewMode('transactions');
+                                    setKmPage(1);
+                                }}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                    kmViewMode === 'transactions'
+                                        ? 'bg-cyan-600 text-white'
+                                        : 'text-slate-400 hover:text-white'
+                                }`}
+                            >
+                                Daftar Transaksi MOS
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setKmViewMode('recap');
+                                    setKmPage(1);
+                                }}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                    kmViewMode === 'recap'
+                                        ? 'bg-cyan-600 text-white'
+                                        : 'text-slate-400 hover:text-white'
+                                }`}
+                            >
+                                Rekap Material
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* TABEL REKAP MATERIAL */}
+                    {kmViewMode === 'recap' && (
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                                <div className="text-xs font-bold uppercase tracking-wider text-white">
+                                    Rekapitulasi Material ({kmRecapPagination.total})
                                 </div>
-                            ))}
-                            {materials.length === 0 && (
-                                <div className="text-xs text-slate-500 py-6 text-center">
-                                    Belum ada master material proyek.
+                                <div className="text-[11px] text-slate-400">
+                                    Klik <span className="text-cyan-400 font-semibold">Kelola Transaksi</span> untuk edit/hapus per transaksi
+                                </div>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                        <tr>
+                                            <th className="px-4 py-3 w-12">No.</th>
+                                            <th className="px-4 py-3">Nama Material</th>
+                                            <th className="px-4 py-3">Kode Material</th>
+                                            <th className="px-4 py-3">Proyek</th>
+                                            <th className="px-4 py-3">Satuan</th>
+                                            <th className="px-4 py-3 text-right">Total Jumlah Masuk</th>
+                                            <th className="px-4 py-3 text-right">Total Jumlah Terpakai</th>
+                                            <th className="px-4 py-3 text-right">Sisa Material</th>
+                                            <th className="px-4 py-3 text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                        {kmRecapRows.map((row, idx) => {
+                                            const rowNo =
+                                                (kmRecapPagination.page - 1) *
+                                                    kmRecapPagination.limit +
+                                                idx +
+                                                1;
+                                            return (
+                                                <tr key={row.key || idx} className="hover:bg-[#131c2e]/60">
+                                                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                                                        {rowNo}
+                                                    </td>
+                                                    <td className="px-4 py-3 font-semibold text-white">
+                                                        {row.nama_material}
+                                                    </td>
+                                                    <td className="px-4 py-3 font-mono text-cyan-300">
+                                                        {row.kode_material || '-'}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-slate-200">
+                                                        {row.nama_proyek}
+                                                    </td>
+                                                    <td className="px-4 py-3">
+                                                        <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200">
+                                                            {row.satuan}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums">
+                                                        {Number(row.total_jumlah_masuk || 0).toLocaleString('id-ID')}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right text-amber-300 tabular-nums">
+                                                        {Number(row.total_jumlah_terpakai || 0).toLocaleString('id-ID')}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums">
+                                                        {Number(row.total_sisa || 0).toLocaleString('id-ID')}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openGroupTransactionsModal(row)}
+                                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-semibold cursor-pointer"
+                                                        >
+                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <span>Transaksi ({row.transaksi_count || 0})</span>
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                        {kmRecapRows.length === 0 && (
+                                            <tr>
+                                                <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                                                    {kmLoading
+                                                        ? 'Memuat data material MOS...'
+                                                        : 'Belum ada data material MOS sesuai filter.'}
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            {kmRecapPagination.total_pages > 1 && (
+                                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                                    <span>
+                                        Halaman {kmRecapPagination.page} dari {kmRecapPagination.total_pages} ({kmRecapPagination.total} data)
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            disabled={kmRecapPagination.page <= 1}
+                                            onClick={() => setKmPage((p) => Math.max(1, p - 1))}
+                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+                                        >
+                                            <ChevronLeft className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={kmRecapPagination.page >= kmRecapPagination.total_pages}
+                                            onClick={() =>
+                                                setKmPage((p) =>
+                                                    Math.min(kmRecapPagination.total_pages, p + 1)
+                                                )
+                                            }
+                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+                                        >
+                                            <ChevronRight className="w-4 h-4" />
+                                        </button>
+                                    </div>
                                 </div>
                             )}
                         </div>
-                    </div>
+                    )}
+
+                    {/* TABEL DAFTAR TRANSAKSI MOS INDIVIDUAL */}
+                    {kmViewMode === 'transactions' && (
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                                <div className="text-xs font-bold uppercase tracking-wider text-white">
+                                    Daftar Transaksi MOS ({kmTxPagination.total})
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                    Setiap baris mewakili satu transaksi masuk pada tabel MOS
+                                </div>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                        <tr>
+                                            <th className="px-4 py-3 w-14">ID</th>
+                                            <th className="px-4 py-3">Tanggal Masuk</th>
+                                            <th className="px-4 py-3">Proyek</th>
+                                            <th className="px-4 py-3">Nama Material</th>
+                                            <th className="px-4 py-3">Kode</th>
+                                            <th className="px-4 py-3 text-right">Masuk</th>
+                                            <th className="px-4 py-3 text-right">Terpakai</th>
+                                            <th className="px-4 py-3 text-right">Sisa</th>
+                                            <th className="px-4 py-3">Supplier / Surat Jalan</th>
+                                            <th className="px-4 py-3 text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                        {kmTxRows.map((tx) => (
+                                            <tr key={tx.id} className="hover:bg-[#131c2e]/60">
+                                                <td className="px-4 py-3 font-mono text-slate-400">
+                                                    #{tx.id}
+                                                </td>
+                                                <td className="px-4 py-3 tabular-nums">
+                                                    {String(
+                                                        tx.tanggal_masuk || tx.tanggal_update || '-'
+                                                    ).slice(0, 10)}
+                                                </td>
+                                                <td className="px-4 py-3 text-slate-200">
+                                                    {tx.nama_proyek}
+                                                </td>
+                                                <td className="px-4 py-3 font-semibold text-white">
+                                                    {tx.nama_material}
+                                                </td>
+                                                <td className="px-4 py-3 font-mono text-cyan-300">
+                                                    {tx.kode_material || '-'}
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-sky-300 font-semibold tabular-nums">
+                                                    {Number(tx.jumlah_masuk || 0).toLocaleString('id-ID')}{' '}
+                                                    <span className="text-[11px] text-slate-400 font-normal">
+                                                        {tx.satuan}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-amber-300 tabular-nums">
+                                                    {Number(tx.jumlah_terpakai || 0).toLocaleString('id-ID')}
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-emerald-400 font-bold tabular-nums">
+                                                    {Number(tx.sisa ?? tx.jumlah ?? 0).toLocaleString('id-ID')}
+                                                </td>
+                                                <td className="px-4 py-3 text-[11px] text-slate-300">
+                                                    <div>{tx.nama_supplier || '-'}</div>
+                                                    {tx.no_surat_jalan && (
+                                                        <div className="font-mono text-slate-400">
+                                                            SJ: {tx.no_surat_jalan}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-right">
+                                                    <PermissionGuard permission="mos.manage">
+                                                        <div className="inline-flex items-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleOpenKmEdit(tx)}
+                                                                title="Edit Data Material Ini"
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold cursor-pointer"
+                                                            >
+                                                                <Pencil className="w-3 h-3" />
+                                                                <span>Edit</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setKmDeleteTx(tx)}
+                                                                title="Hapus Data Material Ini"
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold cursor-pointer"
+                                                            >
+                                                                <Trash2 className="w-3 h-3" />
+                                                                <span>Hapus</span>
+                                                            </button>
+                                                        </div>
+                                                    </PermissionGuard>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                        {kmTxRows.length === 0 && (
+                                            <tr>
+                                                <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                                                    {kmLoading
+                                                        ? 'Memuat daftar transaksi MOS...'
+                                                        : 'Belum ada transaksi material MOS sesuai filter.'}
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            {kmTxPagination.total_pages > 1 && (
+                                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                                    <span>
+                                        Halaman {kmTxPagination.page} dari {kmTxPagination.total_pages} ({kmTxPagination.total} transaksi)
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            disabled={kmTxPagination.page <= 1}
+                                            onClick={() => setKmPage((p) => Math.max(1, p - 1))}
+                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+                                        >
+                                            <ChevronLeft className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={kmTxPagination.page >= kmTxPagination.total_pages}
+                                            onClick={() =>
+                                                setKmPage((p) =>
+                                                    Math.min(kmTxPagination.total_pages, p + 1)
+                                                )
+                                            }
+                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
+                                        >
+                                            <ChevronRight className="w-4 h-4" />
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -994,14 +1589,6 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 >
                                     <UserPlus className="w-3.5 h-3.5 text-cyan-400" />
                                     <span>Tambah Supplier Baru</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowMaterialModal(true)}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
-                                >
-                                    <Boxes className="w-3.5 h-3.5 text-emerald-400" />
-                                    <span>Tambah Material Baru</span>
                                 </button>
                             </div>
                         </div>
@@ -1133,38 +1720,31 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                     </div>
 
                                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                                        {materials.length > 0 && (
-                                            <div className="md:col-span-12">
-                                                <label className="block text-[11px] text-slate-400 mb-1">
-                                                    Pilih Master Material (Opsional)
-                                                </label>
-                                                <select
-                                                    defaultValue=""
-                                                    onChange={(e) =>
-                                                        updateLineItem(
-                                                            it.uid,
-                                                            'master_material_id',
-                                                            e.target.value
-                                                        )
-                                                    }
-                                                    className="w-full bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                                >
-                                                    <option value="">
-                                                        -- Pilih dari master material --
-                                                    </option>
-                                                    {materials.map((m) => (
-                                                        <option key={m.id} value={m.id}>
-                                                            {m.kode_material ? `[${m.kode_material}] ` : ''}
-                                                            {m.nama_material} ({m.satuan || 'Unit'})
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </div>
-                                        )}
+                                        <div className="md:col-span-4">
+                                            <label className="block text-[11px] text-slate-400 mb-1">
+                                                Nama Material *
+                                            </label>
+                                            <MaterialAutocompleteInput
+                                                value={it.nama_material}
+                                                projectId={projectId}
+                                                refreshKey={materialsRefreshKey}
+                                                placeholder="Ketik & pilih nama material..."
+                                                onChange={(nextVal) =>
+                                                    updateLineItem(it.uid, 'nama_material', nextVal)
+                                                }
+                                                onSelectMaterial={(mat) =>
+                                                    updateLineItem(
+                                                        it.uid,
+                                                        'master_material_object',
+                                                        mat
+                                                    )
+                                                }
+                                            />
+                                        </div>
 
                                         <div className="md:col-span-3">
                                             <label className="block text-[11px] text-slate-400 mb-1">
-                                                Kode Material (Jika Tersedia)
+                                                Kode Material (Otomatis / Opsional)
                                             </label>
                                             <input
                                                 type="text"
@@ -1177,27 +1757,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                     )
                                                 }
                                                 placeholder="MAT-001"
-                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                            />
-                                        </div>
-
-                                        <div className="md:col-span-4">
-                                            <label className="block text-[11px] text-slate-400 mb-1">
-                                                Nama Material *
-                                            </label>
-                                            <input
-                                                type="text"
-                                                required
-                                                value={it.nama_material}
-                                                onChange={(e) =>
-                                                    updateLineItem(
-                                                        it.uid,
-                                                        'nama_material',
-                                                        e.target.value
-                                                    )
-                                                }
-                                                placeholder="Nama material"
-                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
                                             />
                                         </div>
 
@@ -1212,8 +1772,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                 onChange={(e) =>
                                                     updateLineItem(it.uid, 'satuan', e.target.value)
                                                 }
-                                                placeholder="Zak / Unit"
-                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                                placeholder="Zak / Batang"
+                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
                                             />
                                         </div>
 
@@ -1235,7 +1795,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                     )
                                                 }
                                                 placeholder="0"
-                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                                className="w-full bg-[#0e1626] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
                                             />
                                         </div>
                                     </div>
@@ -1267,24 +1827,28 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 </PermissionGuard>
             )}
 
-            {/* 4. MOS HISTORY */}
+            {/* 4. RIWAYAT & REKAP MOS */}
             {activeSection === 'mos-history' && (
-                <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="p-4 border-b border-slate-800 space-y-3">
+                <div className="space-y-6">
+                    {/* Panel Filter Bersama untuk Rekap & Riwayat */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-2">
-                                <History className="w-4 h-4 text-blue-400" />
+                                <Layers className="w-4 h-4 text-emerald-400" />
                                 <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                                    MOS History ({filteredHistory.length})
+                                    Rekapitulasi &amp; Riwayat MOS ({filteredRecapRows.length} Material · {filteredHistory.length} Transaksi)
                                 </h3>
                             </div>
                             <button
                                 type="button"
-                                onClick={loadLogistikData}
-                                disabled={loading}
+                                onClick={() => {
+                                    loadLogistikData();
+                                    loadMosRecap();
+                                }}
+                                disabled={loading || loadingRecap}
                                 className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
                             >
-                                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                                <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingRecap ? 'animate-spin' : ''}`} />
                                 <span>Refresh</span>
                             </button>
                         </div>
@@ -1296,7 +1860,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                     type="text"
                                     value={searchMaterialQuery}
                                     onChange={(e) => setSearchMaterialQuery(e.target.value)}
-                                    placeholder="Filter nama material..."
+                                    placeholder="Cari kode / nama material..."
                                     className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white"
                                 />
                             </div>
@@ -1306,7 +1870,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 onChange={(e) => setSupplierFilter(e.target.value)}
                                 className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
                             >
-                                <option value="">Filter Supplier</option>
+                                <option value="">Semua Supplier</option>
                                 {suppliers.map((s) => (
                                     <option key={s.id} value={String(s.id)}>
                                         {s.nama_supplier}
@@ -1332,65 +1896,169 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                         </div>
                     </div>
 
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                <tr>
-                                    <th className="px-4 py-3">Tanggal</th>
-                                    <th className="px-4 py-3">Material</th>
-                                    <th className="px-4 py-3">Supplier</th>
-                                    <th className="px-4 py-3">Jumlah</th>
-                                    <th className="px-4 py-3">Dokumentasi</th>
-                                    <th className="px-4 py-3">Detail</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/80">
-                                {filteredHistory.map((row) => (
-                                    <tr key={row.id} className="hover:bg-slate-900/40">
-                                        <td className="px-4 py-3 whitespace-nowrap">
-                                            {row.tanggal_efektif || '-'}
-                                        </td>
-                                        <td className="px-4 py-3 font-medium text-white">
-                                            {row.nama_material} ({row.satuan || 'Unit'})
-                                        </td>
-                                        <td className="px-4 py-3">{row.nama_supplier || '-'}</td>
-                                        <td className="px-4 py-3 text-sky-300 font-semibold tabular-nums">
-                                            {row.masuk_num}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            {row.dokumentasi_list.length > 0 ? (
-                                                <span className="inline-flex items-center gap-1 text-emerald-300 text-[11px]">
-                                                    <FileCheck2 className="w-3.5 h-3.5" />
-                                                    <span>{row.dokumentasi_list.length} file</span>
-                                                </span>
-                                            ) : (
-                                                <span className="text-slate-500 text-[11px]">-</span>
-                                            )}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <button
-                                                type="button"
-                                                onClick={() => setSelectedTransaction(row)}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                                            >
-                                                <Eye className="w-3.5 h-3.5" />
-                                                <span>Detail</span>
-                                            </button>
-                                        </td>
-                                    </tr>
-                                ))}
-                                {filteredHistory.length === 0 && (
+                    {/* Tabel Rekap Total Material (Agregasi SUM per Kode, Nama, dan Satuan) */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <Boxes className="w-4 h-4 text-emerald-400" />
+                                <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                                    Rekap Total Keseluruhan Material ({filteredRecapRows.length} Item Unik)
+                                </h4>
+                            </div>
+                            <span className="text-[11px] text-slate-400">
+                                Dikelompokkan per Proyek, Kode, Nama Material &amp; Satuan
+                            </span>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                     <tr>
-                                        <td
-                                            colSpan={6}
-                                            className="px-4 py-6 text-center text-slate-500"
-                                        >
-                                            Tidak ada riwayat material masuk sesuai filter.
-                                        </td>
+                                        <th className="px-4 py-3">Kode</th>
+                                        <th className="px-4 py-3">Nama Material</th>
+                                        <th className="px-4 py-3">Transaksi</th>
+                                        <th className="px-4 py-3">Total Masuk</th>
+                                        <th className="px-4 py-3">Total Terpakai</th>
+                                        <th className="px-4 py-3">Total Sisa</th>
+                                        <th className="px-4 py-3">Satuan</th>
                                     </tr>
-                                )}
-                            </tbody>
-                        </table>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {filteredRecapRows.map((m) => (
+                                        <tr key={m.key} className="hover:bg-slate-900/40">
+                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
+                                                {m.kode_material}
+                                            </td>
+                                            <td className="px-4 py-3 font-semibold text-white">
+                                                {m.nama_material}
+                                            </td>
+                                            <td className="px-4 py-3 text-slate-400 tabular-nums">
+                                                {m.transaksi_count}x masuk
+                                            </td>
+                                            <td className="px-4 py-3 text-sky-300 font-bold tabular-nums">
+                                                {Number(m.total_masuk.toFixed(2))}
+                                            </td>
+                                            <td className="px-4 py-3 text-amber-300 tabular-nums">
+                                                {m.has_usage_data
+                                                    ? Number(m.total_terpakai.toFixed(2))
+                                                    : '0'}
+                                            </td>
+                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                {Number(m.sisa.toFixed(2))}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200">
+                                                    {m.satuan}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                    {filteredRecapRows.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                                                {loadingRecap
+                                                    ? 'Menghitung rekapitulasi MOS...'
+                                                    : 'Belum ada data rekap MOS sesuai filter.'}
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        {recapTotalsByUnit.length > 0 && (
+                            <div className="px-4 py-3 bg-[#0b1220] border-t border-slate-800 flex flex-wrap items-center gap-3 text-xs">
+                                <span className="text-slate-400 font-semibold">Ringkasan Total per Satuan:</span>
+                                {recapTotalsByUnit.map((u) => (
+                                    <span
+                                        key={u.satuan}
+                                        className="px-2.5 py-1 rounded-lg bg-[#131c2e] border border-slate-800 text-slate-200 tabular-nums"
+                                    >
+                                        <strong className="text-sky-300">{Number(u.total_masuk.toFixed(2))}</strong>{' '}
+                                        {u.satuan}{' '}
+                                        <span className="text-slate-400">
+                                            (Sisa: <strong className="text-emerald-400">{Number(u.total_sisa.toFixed(2))}</strong> {u.satuan})
+                                        </span>
+                                    </span>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Tabel Riwayat Transaksi Individual (Data Asli Tetap Utuh) */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <History className="w-4 h-4 text-blue-400" />
+                                <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                                    Riwayat Transaksi Material Masuk ({filteredHistory.length})
+                                </h4>
+                            </div>
+                            <span className="text-[11px] text-slate-400">
+                                Catatan transaksi asli per kedatangan
+                            </span>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                    <tr>
+                                        <th className="px-4 py-3">Tanggal</th>
+                                        <th className="px-4 py-3">Material</th>
+                                        <th className="px-4 py-3">Supplier</th>
+                                        <th className="px-4 py-3">Jumlah</th>
+                                        <th className="px-4 py-3">Dokumentasi</th>
+                                        <th className="px-4 py-3">Detail</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {filteredHistory.map((row) => (
+                                        <tr key={row.id} className="hover:bg-slate-900/40">
+                                            <td className="px-4 py-3 whitespace-nowrap">
+                                                {row.tanggal_efektif || '-'}
+                                            </td>
+                                            <td className="px-4 py-3 font-medium text-white">
+                                                {row.nama_material} ({row.satuan || 'Unit'})
+                                            </td>
+                                            <td className="px-4 py-3">{row.nama_supplier || '-'}</td>
+                                            <td className="px-4 py-3 text-sky-300 font-semibold tabular-nums">
+                                                {row.masuk_num}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                {row.dokumentasi_list.length > 0 ? (
+                                                    <span className="inline-flex items-center gap-1 text-emerald-300 text-[11px]">
+                                                        <FileCheck2 className="w-3.5 h-3.5" />
+                                                        <span>{row.dokumentasi_list.length} file</span>
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-slate-500 text-[11px]">-</span>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedTransaction(row)}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                >
+                                                    <Eye className="w-3.5 h-3.5" />
+                                                    <span>Detail</span>
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                    {filteredHistory.length === 0 && (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="px-4 py-6 text-center text-slate-500"
+                                            >
+                                                Tidak ada riwayat material masuk sesuai filter.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
             )}
@@ -1690,223 +2358,574 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             )}
 
             {/* 6. QUICK-ADD SUPPLIER MODAL */}
-            {showSupplierModal && (
-                <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-                    <form
-                        onSubmit={handleQuickAddSupplier}
-                        className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-md w-full space-y-4"
-                    >
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-bold text-white">Tambah Supplier Baru</h3>
-                            <button
-                                type="button"
-                                onClick={() => setShowSupplierModal(false)}
-                                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
+            {showSupplierModal &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div className="fixed inset-0 z-[9998] bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4">
+                        <form
+                            onSubmit={handleQuickAddSupplier}
+                            className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-md w-full space-y-4 shadow-2xl"
+                        >
+                            <div className="flex items-center justify-between">
+                                <h3 className="text-sm font-bold text-white">Tambah Supplier Baru</h3>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowSupplierModal(false)}
+                                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
 
-                        <div>
-                            <label className="block text-xs text-slate-400 mb-1">
-                                Nama Supplier *
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                value={supplierForm.nama_supplier}
-                                onChange={(e) =>
-                                    setSupplierForm((p) => ({
-                                        ...p,
-                                        nama_supplier: e.target.value,
-                                    }))
-                                }
-                                placeholder="Contoh: PT Baja Perkasa"
-                                className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                        </div>
-
-                        <div>
-                            <label className="block text-xs text-slate-400 mb-1">Kontak</label>
-                            <input
-                                type="text"
-                                value={supplierForm.kontak}
-                                onChange={(e) =>
-                                    setSupplierForm((p) => ({ ...p, kontak: e.target.value }))
-                                }
-                                placeholder="0812..."
-                                className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                        </div>
-
-                        <div>
-                            <label className="block text-xs text-slate-400 mb-1">Alamat</label>
-                            <input
-                                type="text"
-                                value={supplierForm.alamat}
-                                onChange={(e) =>
-                                    setSupplierForm((p) => ({ ...p, alamat: e.target.value }))
-                                }
-                                placeholder="Alamat supplier"
-                                className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                        </div>
-
-                        <div className="flex justify-end gap-2 pt-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowSupplierModal(false)}
-                                className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 cursor-pointer"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={savingSupplier}
-                                className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
-                            >
-                                {savingSupplier ? 'Menyimpan...' : 'Simpan Supplier'}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* 6. QUICK-ADD MATERIAL & CATEGORY MODAL */}
-            {showMaterialModal && (
-                <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-                    <form
-                        onSubmit={handleQuickAddMaterial}
-                        className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-md w-full space-y-4"
-                    >
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-bold text-white">Tambah Material Baru</h3>
-                            <button
-                                type="button"
-                                onClick={() => setShowMaterialModal(false)}
-                                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs text-slate-400 mb-1">
-                                Kode Material (Opsional)
-                            </label>
-                            <input
-                                type="text"
-                                value={materialForm.kode_material}
-                                onChange={(e) =>
-                                    setMaterialForm((p) => ({
-                                        ...p,
-                                        kode_material: e.target.value,
-                                    }))
-                                }
-                                placeholder="SMN-50"
-                                className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                        </div>
-
-                        <div>
-                            <label className="block text-xs text-slate-400 mb-1">
-                                Nama Material *
-                            </label>
-                            <input
-                                type="text"
-                                required
-                                value={materialForm.nama_material}
-                                onChange={(e) =>
-                                    setMaterialForm((p) => ({
-                                        ...p,
-                                        nama_material: e.target.value,
-                                    }))
-                                }
-                                placeholder="Semen Gresik 50kg"
-                                className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
                             <div>
                                 <label className="block text-xs text-slate-400 mb-1">
-                                    Satuan *
+                                    Nama Supplier *
                                 </label>
                                 <input
                                     type="text"
                                     required
-                                    value={materialForm.satuan}
+                                    value={supplierForm.nama_supplier}
                                     onChange={(e) =>
-                                        setMaterialForm((p) => ({ ...p, satuan: e.target.value }))
-                                    }
-                                    placeholder="Zak / Batang / M3"
-                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-xs text-slate-400 mb-1">
-                                    Kategori
-                                </label>
-                                <select
-                                    value={materialForm.kategori}
-                                    onChange={(e) =>
-                                        setMaterialForm((p) => ({
+                                        setSupplierForm((p) => ({
                                             ...p,
-                                            kategori: e.target.value,
+                                            nama_supplier: e.target.value,
                                         }))
                                     }
+                                    placeholder="Contoh: PT Baja Perkasa"
                                     className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                                >
-                                    {categories.map((cat) => (
-                                        <option key={cat} value={cat}>
-                                            {cat}
-                                        </option>
-                                    ))}
-                                </select>
+                                />
                             </div>
-                        </div>
 
-                        <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3 space-y-2">
-                            <label className="block text-[11px] text-slate-400">
-                                Tambah Kategori Baru
-                            </label>
-                            <div className="flex gap-2">
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">Kontak</label>
                                 <input
                                     type="text"
-                                    value={newCategoryInput}
-                                    onChange={(e) => setNewCategoryInput(e.target.value)}
-                                    placeholder="Nama kategori baru..."
-                                    className="flex-1 bg-[#0e1626] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+                                    value={supplierForm.kontak}
+                                    onChange={(e) =>
+                                        setSupplierForm((p) => ({ ...p, kontak: e.target.value }))
+                                    }
+                                    placeholder="0812..."
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
                                 />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs text-slate-400 mb-1">Alamat</label>
+                                <input
+                                    type="text"
+                                    value={supplierForm.alamat}
+                                    onChange={(e) =>
+                                        setSupplierForm((p) => ({ ...p, alamat: e.target.value }))
+                                    }
+                                    placeholder="Alamat supplier"
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                                />
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-2">
                                 <button
                                     type="button"
-                                    onClick={handleAddCategory}
-                                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 font-medium cursor-pointer"
+                                    onClick={() => setShowSupplierModal(false)}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 cursor-pointer"
                                 >
-                                    Tambah
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingSupplier}
+                                    className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    {savingSupplier ? 'Menyimpan...' : 'Simpan Supplier'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>,
+                    document.body
+                )}
+
+            {/* 7. MODAL KELOLA TRANSAKSI PER REKAP MATERIAL (PORTAL) */}
+            {kmGroupModal.open &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div className="fixed inset-0 z-[9995] bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4">
+                        <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-4xl w-full space-y-4 shadow-2xl max-h-[90vh] flex flex-col">
+                            <div className="flex items-start justify-between border-b border-slate-800 pb-3">
+                                <div>
+                                    <h3 className="text-sm font-bold text-white">
+                                        Daftar Transaksi MOS — {kmGroupModal.group?.nama_material}
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        {kmGroupModal.group?.nama_proyek} • Kode:{' '}
+                                        <span className="font-mono text-cyan-300">
+                                            {kmGroupModal.group?.kode_material || '-'}
+                                        </span>{' '}
+                                        • Satuan: {kmGroupModal.group?.satuan || 'Unit'}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setKmGroupModal({
+                                            open: false,
+                                            group: null,
+                                            rows: [],
+                                            loading: false,
+                                        })
+                                    }
+                                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="text-[11px] px-3 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-200">
+                                Setiap aksi <strong>Edit</strong> atau <strong>Hapus</strong> di bawah ini hanya berlaku untuk <strong>satu baris transaksi MOS tertentu</strong> dan tidak akan mengubah riwayat transaksi lainnya.
+                            </div>
+
+                            <div className="overflow-auto flex-1 border border-slate-800 rounded-xl">
+                                <table className="w-full text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                        <tr>
+                                            <th className="px-3.5 py-2.5">ID</th>
+                                            <th className="px-3.5 py-2.5">Tanggal Masuk</th>
+                                            <th className="px-3.5 py-2.5 text-right">Masuk</th>
+                                            <th className="px-3.5 py-2.5 text-right">Terpakai</th>
+                                            <th className="px-3.5 py-2.5 text-right">Sisa</th>
+                                            <th className="px-3.5 py-2.5">Supplier / SJ</th>
+                                            <th className="px-3.5 py-2.5">Keterangan</th>
+                                            <th className="px-3.5 py-2.5 text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                        {kmGroupModal.rows.map((tx) => (
+                                            <tr key={tx.id} className="hover:bg-[#131c2e]/60">
+                                                <td className="px-3.5 py-2.5 font-mono text-slate-400">
+                                                    #{tx.id}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 tabular-nums">
+                                                    {String(
+                                                        tx.tanggal_masuk || tx.tanggal_update || '-'
+                                                    ).slice(0, 10)}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-right font-semibold text-sky-300 tabular-nums">
+                                                    {Number(tx.jumlah_masuk || 0).toLocaleString('id-ID')}{' '}
+                                                    {tx.satuan}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-right text-amber-300 tabular-nums">
+                                                    {Number(tx.jumlah_terpakai || 0).toLocaleString('id-ID')}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-right font-bold text-emerald-400 tabular-nums">
+                                                    {Number(tx.sisa ?? tx.jumlah ?? 0).toLocaleString('id-ID')}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-[11px]">
+                                                    <div>{tx.nama_supplier || '-'}</div>
+                                                    {tx.no_surat_jalan && (
+                                                        <div className="font-mono text-slate-400">
+                                                            SJ: {tx.no_surat_jalan}
+                                                        </div>
+                                                    )}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-[11px] text-slate-400 max-w-[160px] truncate">
+                                                    {tx.keterangan || '-'}
+                                                </td>
+                                                <td className="px-3.5 py-2.5 text-right">
+                                                    <PermissionGuard permission="mos.manage">
+                                                        <div className="inline-flex items-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleOpenKmEdit(tx)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold cursor-pointer"
+                                                            >
+                                                                <Pencil className="w-3 h-3" />
+                                                                <span>Edit</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setKmDeleteTx(tx)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold cursor-pointer"
+                                                            >
+                                                                <Trash2 className="w-3 h-3" />
+                                                                <span>Hapus</span>
+                                                            </button>
+                                                        </div>
+                                                    </PermissionGuard>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                        {kmGroupModal.rows.length === 0 && (
+                                            <tr>
+                                                <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                                                    {kmGroupModal.loading
+                                                        ? 'Memuat daftar transaksi...'
+                                                        : 'Tidak ada transaksi MOS ditemukan.'}
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <div className="flex justify-end pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setKmGroupModal({
+                                            open: false,
+                                            group: null,
+                                            rows: [],
+                                            loading: false,
+                                        })
+                                    }
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white cursor-pointer"
+                                >
+                                    Tutup
                                 </button>
                             </div>
                         </div>
+                    </div>,
+                    document.body
+                )}
 
-                        <div className="flex justify-end gap-2 pt-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowMaterialModal(false)}
-                                className="px-4 py-2 rounded-xl bg-slate-800 text-xs text-slate-300 cursor-pointer"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={savingMaterial}
-                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
-                            >
-                                {savingMaterial ? 'Menyimpan...' : 'Simpan Material'}
-                            </button>
+            {/* 9. MODAL EDIT TRANSAKSI MOS INDIVIDUAL (PORTAL) */}
+            {kmEditTx &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div className="fixed inset-0 z-[9996] bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4">
+                        <form
+                            onSubmit={handleSubmitKmEdit}
+                            className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-xl w-full space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+                        >
+                            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                                <div>
+                                    <h3 className="text-sm font-bold text-white">
+                                        Edit Transaksi Material #{kmEditTx.id}
+                                    </h3>
+                                    <p className="text-[11px] text-slate-400 mt-0.5">
+                                        Perubahan hanya memperbarui transaksi #{kmEditTx.id} tanpa memengaruhi transaksi MOS lainnya.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setKmEditTx(null)}
+                                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                                <div className="sm:col-span-2">
+                                    <label className="block text-slate-400 mb-1">Proyek *</label>
+                                    <select
+                                        value={kmEditForm.proyek_id}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                proyek_id: e.target.value,
+                                            }))
+                                        }
+                                        required
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    >
+                                        {(assignedProjects.length > 0
+                                            ? assignedProjects
+                                            : [project].filter(Boolean)
+                                        ).map((p) => (
+                                            <option key={p.id} value={String(p.id)}>
+                                                {p.nama_proyek || `Proyek #${p.id}`}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="sm:col-span-2">
+                                    <label className="block text-slate-400 mb-1">
+                                        Nama Material *
+                                    </label>
+                                    <MaterialAutocompleteInput
+                                        projectId={Number(kmEditForm.proyek_id || projectId)}
+                                        value={kmEditForm.nama_material}
+                                        refreshKey={materialsRefreshKey}
+                                        onChange={(val) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                nama_material: val,
+                                            }))
+                                        }
+                                        onSelect={(item) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                nama_material: item.nama_material || p.nama_material,
+                                                kode_material: item.kode_material || p.kode_material,
+                                                satuan: item.satuan || p.satuan,
+                                            }))
+                                        }
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">Kode Material</label>
+                                    <input
+                                        type="text"
+                                        value={kmEditForm.kode_material}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                kode_material: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">Satuan *</label>
+                                    <input
+                                        type="text"
+                                        list="simpro-common-units"
+                                        required
+                                        value={kmEditForm.satuan}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({ ...p, satuan: e.target.value }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">Jumlah Masuk *</label>
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        min="0.01"
+                                        required
+                                        value={kmEditForm.jumlah_masuk}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                jumlah_masuk: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">
+                                        Jumlah Terpakai
+                                    </label>
+                                    <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        value={kmEditForm.jumlah_terpakai}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                jumlah_terpakai: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+
+                                <div className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#131c2e] border border-slate-800 flex items-center justify-between">
+                                    <span className="text-slate-400">Estimasi Sisa Material:</span>
+                                    <span className="font-bold text-emerald-400 tabular-nums">
+                                        {Math.max(
+                                            (Number(kmEditForm.jumlah_masuk) || 0) -
+                                                (Number(kmEditForm.jumlah_terpakai) || 0),
+                                            0
+                                        ).toLocaleString('id-ID')}{' '}
+                                        {kmEditForm.satuan || 'Unit'}
+                                    </span>
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">Tanggal Masuk *</label>
+                                    <input
+                                        type="date"
+                                        required
+                                        value={kmEditForm.tanggal_masuk}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                tanggal_masuk: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-slate-400 mb-1">Supplier</label>
+                                    <select
+                                        value={kmEditForm.supplier_id}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                supplier_id: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    >
+                                        <option value="">-- Tidak dipilih --</option>
+                                        {suppliers.map((s) => (
+                                            <option key={s.id} value={String(s.id)}>
+                                                {s.nama_supplier}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className="sm:col-span-2">
+                                    <label className="block text-slate-400 mb-1">
+                                        Nomor Surat Jalan
+                                    </label>
+                                    <input
+                                        type="text"
+                                        value={kmEditForm.no_surat_jalan}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                no_surat_jalan: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+
+                                <div className="sm:col-span-2">
+                                    <label className="block text-slate-400 mb-1">Keterangan</label>
+                                    <textarea
+                                        rows={2}
+                                        value={kmEditForm.keterangan}
+                                        onChange={(e) =>
+                                            setKmEditForm((p) => ({
+                                                ...p,
+                                                keterangan: e.target.value,
+                                            }))
+                                        }
+                                        className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-2 text-white"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={() => setKmEditTx(null)}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={kmSubmittingEdit}
+                                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+                                >
+                                    {kmSubmittingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>,
+                    document.body
+                )}
+
+            {/* 10. MODAL KONFIRMASI HAPUS TRANSAKSI MOS (PORTAL) */}
+            {kmDeleteTx &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div className="fixed inset-0 z-[9997] bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4">
+                        <div className="bg-[#0e1626] border border-red-500/30 rounded-2xl p-6 max-w-md w-full space-y-4 shadow-2xl text-xs">
+                            <div className="flex items-start gap-3">
+                                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 shrink-0">
+                                    <AlertTriangle className="w-5 h-5" />
+                                </div>
+                                <div className="flex-1">
+                                    <h3 className="text-sm font-bold text-white">
+                                        Konfirmasi Hapus Material
+                                    </h3>
+                                    <p className="text-slate-200 font-medium mt-1">
+                                        Apakah Anda yakin ingin menghapus data material ini?
+                                    </p>
+                                    <p className="text-slate-400 mt-1">
+                                        Penghapusan hanya berlaku pada transaksi{' '}
+                                        <span className="font-mono text-white">#{kmDeleteTx.id}</span>{' '}
+                                        dan tidak akan mengubah transaksi material lain dengan nama yang sama.
+                                    </p>
+                                </div>
+                            </div>
+
+                            {Number(kmDeleteTx.jumlah_terpakai || 0) > 0 && (
+                                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                                    Perhatian: Data ini sudah memiliki pemakaian tercatat sebesar{' '}
+                                    <strong>
+                                        {Number(kmDeleteTx.jumlah_terpakai).toLocaleString('id-ID')}{' '}
+                                        {kmDeleteTx.satuan || 'Unit'}
+                                    </strong>{' '}
+                                    pada laporan sehingga sistem akan menolak penghapusan permanen untuk menjaga integritas laporan.
+                                </div>
+                            )}
+
+                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Material</span>
+                                    <span className="font-semibold text-white">
+                                        {kmDeleteTx.nama_material} ({kmDeleteTx.kode_material || '-'})
+                                    </span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Proyek</span>
+                                    <span className="text-slate-200">{kmDeleteTx.nama_proyek}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Tanggal Masuk</span>
+                                    <span className="text-slate-200">
+                                        {String(
+                                            kmDeleteTx.tanggal_masuk || kmDeleteTx.tanggal_update || '-'
+                                        ).slice(0, 10)}
+                                    </span>
+                                </div>
+                                <div className="flex justify-between">
+                                    <span className="text-slate-400">Jumlah Masuk / Sisa</span>
+                                    <span className="text-emerald-400 font-semibold">
+                                        {Number(kmDeleteTx.jumlah_masuk || 0).toLocaleString('id-ID')} /{' '}
+                                        {Number(kmDeleteTx.sisa ?? kmDeleteTx.jumlah ?? 0).toLocaleString('id-ID')}{' '}
+                                        {kmDeleteTx.satuan}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setKmDeleteTx(null)}
+                                    disabled={kmSubmittingDelete}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleConfirmKmDelete}
+                                    disabled={kmSubmittingDelete}
+                                    className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 font-semibold text-white cursor-pointer"
+                                >
+                                    {kmSubmittingDelete ? 'Menghapus...' : 'Hapus'}
+                                </button>
+                            </div>
                         </div>
-                    </form>
-                </div>
-            )}
+                    </div>,
+                    document.body
+                )}
+
+            <datalist id="simpro-common-units">
+                {COMMON_MATERIAL_UNITS.map((unit) => (
+                    <option key={unit} value={unit} />
+                ))}
+            </datalist>
+
         </div>
     );
 }

@@ -238,6 +238,94 @@ async function ensureSchema() {
       }
     }
 
+    await ensureColumn(
+      'material_master',
+      'keterangan',
+      'ALTER TABLE material_master ADD COLUMN keterangan TEXT NULL DEFAULT NULL AFTER kategori'
+    ).catch(() => {});
+    await ensureColumn(
+      'material_master',
+      'is_active',
+      'ALTER TABLE material_master ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER keterangan'
+    ).catch(() => {});
+    await ensureColumn(
+      'material_master',
+      'deleted_at',
+      'ALTER TABLE material_master ADD COLUMN deleted_at DATETIME NULL DEFAULT NULL AFTER is_active'
+    ).catch(() => {});
+    await ensureColumn(
+      'material_master',
+      'updated_at',
+      'ALTER TABLE material_master ADD COLUMN updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at'
+    ).catch(() => {});
+
+    // 8. Sinkronisasi awal material_master dari data historis mos hanya jika material_master masih kosong
+    try {
+      const [[mmCount]] = await db.query('SELECT COUNT(*) AS cnt FROM material_master');
+      if (Number(mmCount?.cnt || 0) === 0) {
+        const [histRows] = await db.query(
+          `SELECT MIN(TRIM(kode_material)) AS kode_material,
+                  TRIM(nama_material) AS nama_material,
+                  COALESCE(NULLIF(TRIM(satuan), ''), 'Unit') AS satuan
+           FROM mos
+           WHERE TRIM(COALESCE(nama_material, '')) <> ''
+           GROUP BY LOWER(TRIM(nama_material)), LOWER(COALESCE(NULLIF(TRIM(satuan), ''), 'Unit'))`
+        );
+        for (let idx = 0; idx < histRows.length; idx += 1) {
+          const item = histRows[idx];
+          const code = item.kode_material || `MAT-HIST-${idx + 1}`;
+          await db
+            .query(
+              `INSERT IGNORE INTO material_master (kode_material, nama_material, satuan, kategori)
+               VALUES (?, ?, ?, 'Material Utama')`,
+              [code, item.nama_material, item.satuan]
+            )
+            .catch(() => {});
+        }
+      }
+    } catch (_) {
+      // Abaikan jika tabel material_master/mos belum dibuat
+    }
+
+    // 9. Pastikan kolom proyek mendukung created_by, is_archived, deleted_at serta progress_harian mendukung status/revision_count
+    await ensureColumn(
+      'proyek',
+      'created_by',
+      'ALTER TABLE proyek ADD COLUMN created_by INT NULL DEFAULT NULL'
+    ).catch(() => {});
+    await ensureColumn(
+      'proyek',
+      'is_archived',
+      'ALTER TABLE proyek ADD COLUMN is_archived TINYINT(1) NOT NULL DEFAULT 0'
+    ).catch(() => {});
+    await ensureColumn(
+      'proyek',
+      'deleted_at',
+      'ALTER TABLE proyek ADD COLUMN deleted_at DATETIME NULL DEFAULT NULL'
+    ).catch(() => {});
+
+    await ensureColumn(
+      'users',
+      'no_telepon',
+      'ALTER TABLE users ADD COLUMN no_telepon VARCHAR(30) NULL DEFAULT NULL AFTER email'
+    ).catch(() => {});
+    await ensureColumn(
+      'users',
+      'avatar',
+      'ALTER TABLE users ADD COLUMN avatar LONGTEXT NULL DEFAULT NULL AFTER no_telepon'
+    ).catch(() => {});
+
+    await ensureColumn(
+      'progress_harian',
+      'status',
+      "ALTER TABLE progress_harian ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'submitted'"
+    ).catch(() => {});
+    await ensureColumn(
+      'progress_harian',
+      'revision_count',
+      'ALTER TABLE progress_harian ADD COLUMN revision_count INT NOT NULL DEFAULT 0'
+    ).catch(() => {});
+
     console.log('[DB SCHEMA] Verifikasi skema SIMPRO (Role & Posisi) selesai.');
   } catch (err) {
     console.warn('[DB SCHEMA WARN]:', err.message);

@@ -80,6 +80,12 @@ router.delete(
   requireProjectAccess({ permissionKey: 'project.manage', allowedRoles: ['Project Manager', 'PM'] }),
   proyekController.deleteProject
 );
+router.patch(
+  '/:id/restore',
+  authenticateToken,
+  requireProjectAccess({ permissionKey: 'project.manage', allowedRoles: ['Project Manager', 'PM'] }),
+  proyekController.restoreProject
+);
 
 router.get(
   '/:id/workspace',

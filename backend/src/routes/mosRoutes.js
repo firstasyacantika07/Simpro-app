@@ -5,9 +5,12 @@ const { requireProjectAccess } = require('../middleware/projectAccessMiddleware'
 const {
     getAllMos,
     createMos,
-    updateMos,
-    deleteMos,
 } = require('../controllers/mosController');
+const {
+    getMosRecap,
+    updateMosTransaction,
+    deleteMosTransaction,
+} = require('../controllers/logistikController');
 
 const MOS_WRITE_ROLES = [
     'Logistik',
@@ -16,6 +19,14 @@ const MOS_WRITE_ROLES = [
     'Project Manager',
     'Proyek Manager',
 ];
+
+// GET /mos/recap
+router.get(
+    '/mos/recap',
+    authenticateToken,
+    requireProjectAccess({ permissionKey: 'mos.view', optionalProject: true }),
+    getMosRecap
+);
 
 // GET /mos
 router.get(
@@ -42,7 +53,7 @@ router.put(
         permissionKey: 'mos.manage',
         entityTable: 'mos',
     }),
-    updateMos
+    updateMosTransaction
 );
 
 // DELETE /mos/:id
@@ -54,7 +65,7 @@ router.delete(
         permissionKey: 'mos.manage',
         entityTable: 'mos',
     }),
-    deleteMos
+    deleteMosTransaction
 );
 
 module.exports = router;

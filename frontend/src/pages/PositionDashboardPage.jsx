@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Plus, Loader2, Menu, Bell, LogOut } from 'lucide-react';
+import { Building2, Plus, Loader2, Menu, Bell, LogOut, UserPen } from 'lucide-react';
 import { ProjectWorkspaceProvider } from '../context/ProjectWorkspaceContext';
 import ProjectAccessGuard from '../components/workspace/ProjectAccessGuard';
 import AppSidebar from '../components/AppSidebar';
@@ -12,7 +12,10 @@ import AdminProyekPages from './workspace/AdminProyekPages';
 import QsWorkspacePages from './workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './workspace/LogistikWorkspacePages';
 import StaffProyekPages from './workspace/StaffProyekPages';
-import apiClient, { getStoredUser, logoutRequest } from '../api/axiosClient';
+import apiClient, { getStoredUser } from '../api/axiosClient';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
+import { useProfileModal } from '../context/profileModalContext';
+import { useToast } from '../context/toastContext';
 import { POSISI_LABELS, resolvePostLoginPath } from '../utils/roleRouting';
 
 function renderPositionComponent(posisiKey) {
@@ -33,6 +36,9 @@ function renderPositionComponent(posisiKey) {
 
 export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
     const navigate = useNavigate();
+    const requestLogout = useLogoutConfirmation();
+    const { openProfileModal } = useProfileModal();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
     const userState = currentUser || getStoredUser();
 
     const [projects, setProjects] = useState([]);
@@ -73,6 +79,8 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
                     if (prev && list.some((p) => Number(p.id) === Number(prev))) return prev;
                     return list[0].id;
                 });
+            } else {
+                setSelectedProjectId(null);
             }
         } finally {
             setLoadingProjects(false);
@@ -83,25 +91,28 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
         loadData();
     }, [loadData]);
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     const handleCreateProject = async (e) => {
         e.preventDefault();
-        if (!form.nama_proyek.trim() || !form.lokasi.trim()) return;
+        if (!form.nama_proyek.trim() || !form.lokasi.trim()) {
+            showWarning('Nama proyek dan lokasi wajib diisi.');
+            return;
+        }
         setCreating(true);
         try {
             const res = await apiClient.post('/api/proyek', form);
             setShowCreateModal(false);
             setForm({ nama_proyek: '', lokasi: '', tanggal_mulai: '', target_selesai: '' });
+            showSuccess('Proyek baru berhasil dibuat.');
             await loadData();
             if (res.data?.id) {
                 setSelectedProjectId(res.data.id);
             }
         } catch (err) {
-            alert(err?.response?.data?.message || 'Gagal membuat proyek baru.');
+            notifyApiError(err, 'Gagal membuat proyek baru.');
         } finally {
             setCreating(false);
         }
@@ -165,6 +176,14 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
                                 >
                                     <Bell className="w-4 h-4 text-amber-400" />
                                     <span>Undangan ({pendingInvitations.length})</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={openProfileModal}
+                                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                                >
+                                    <UserPen className="w-4 h-4 text-blue-400" />
+                                    <span>Profil Saya</span>
                                 </button>
                                 <button
                                     type="button"
@@ -313,22 +332,35 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
                     <div className="flex-1 min-w-0 flex flex-col pb-16 lg:pb-0">
                         <ProjectHeader onOpenMobileMenu={() => setMobileMenuOpen(true)} />
                         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5">
-                            {projects.length > 1 && (
+                            {(projects.length > 1 || expectedPosisi === 'project_manager') && (
                                 <div className="bg-[#0e1626] border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                                    <span className="text-xs text-slate-400">
-                                        Dashboard <strong className="text-white">{posisiLabel}</strong> · Pilih Proyek Aktif:
-                                    </span>
-                                    <select
-                                        value={selectedProjectId || ''}
-                                        onChange={(e) => setSelectedProjectId(Number(e.target.value))}
-                                        className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                                    >
-                                        {projects.map((p) => (
-                                            <option key={p.id} value={p.id}>
-                                                {p.nama_proyek}
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <span className="text-xs text-slate-400">
+                                            Dashboard <strong className="text-white">{posisiLabel}</strong> · Proyek Aktif:
+                                        </span>
+                                        <select
+                                            value={selectedProjectId || ''}
+                                            onChange={(e) => setSelectedProjectId(Number(e.target.value))}
+                                            className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
+                                        >
+                                            {projects.map((p) => (
+                                                <option key={p.id} value={p.id}>
+                                                    {p.nama_proyek}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    {expectedPosisi === 'project_manager' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate('/portal')}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition cursor-pointer"
+                                        >
+                                            <Building2 className="w-3.5 h-3.5 text-blue-400" />
+                                            <span>Kelola Proyek di Portal ({projects.length})</span>
+                                        </button>
+                                    )}
                                 </div>
                             )}
 

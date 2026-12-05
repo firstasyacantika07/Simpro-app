@@ -15,18 +15,24 @@ import {
     RefreshCw,
     Shield,
     UserCheck,
+    UserPen,
 } from 'lucide-react';
 import apiClient, {
     getStoredUser,
     setAuthSession,
-    logoutRequest,
 } from '../api/axiosClient';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
+import { useProfileModal } from '../context/profileModalContext';
 import AppSidebar from '../components/AppSidebar';
 import InvitationModal from '../components/InvitationModal';
+import { useToast } from '../context/toastContext';
 import { POSISI_LABELS, normalizePosisiKey, resolvePostLoginPath } from '../utils/roleRouting';
 
 export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
     const navigate = useNavigate();
+    const requestLogout = useLogoutConfirmation();
+    const { openProfileModal } = useProfileModal();
+    const { showSuccess, showInfo, notifyApiError } = useToast();
     const [syncedUser, setSyncedUser] = useState(null);
     const [syncedPendingInvitations, setSyncedPendingInvitations] = useState(null);
     const [notifications, setNotifications] = useState([]);
@@ -109,10 +115,12 @@ export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
                 const nextPath = resolvePostLoginPath(freshUser);
                 if (nextPath !== '/waiting-invitation') {
                     onUserUpdatedRef.current?.(freshUser);
+                    const msg = `Posisi Anda telah ditetapkan (${freshUser.posisi_label || freshUser.posisi}). Mengarahkan ke dashboard...`;
                     setStatusNotice({
                         type: 'success',
-                        text: `Posisi Anda telah ditetapkan (${freshUser.posisi_label || freshUser.posisi}). Mengarahkan ke dashboard...`,
+                        text: msg,
                     });
+                    if (isManual) showSuccess(msg);
                     navigate(nextPath, { replace: true });
                     return;
                 }
@@ -122,19 +130,24 @@ export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
 
             if (isManual) {
                 if (nextPending.length > 0) {
+                    const msg = `Ditemukan ${nextPending.length} undangan proyek berstatus Pending. Klik "Lihat Undangan Masuk" untuk merespons undangan.`;
                     setStatusNotice({
                         type: 'info',
-                        text: `Ditemukan ${nextPending.length} undangan proyek berstatus Pending. Klik "Lihat Undangan Masuk" untuk merespons undangan.`,
+                        text: msg,
                     });
+                    showInfo(msg);
                 } else {
+                    const msg =
+                        'Pemeriksaan selesai. Akun Anda saat ini masih menunggu undangan proyek dari Project Manager atau penetapan posisi oleh Super Admin.';
                     setStatusNotice({
                         type: 'neutral',
-                        text: 'Pemeriksaan selesai. Akun Anda saat ini masih menunggu undangan proyek dari Project Manager atau penetapan posisi oleh Super Admin.',
+                        text: msg,
                     });
+                    showInfo(msg);
                 }
             }
         },
-        [navigate]
+        [navigate, showSuccess, showInfo]
     );
 
     const handleManualCheckStatus = async () => {
@@ -147,12 +160,14 @@ export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
             await syncFromBackend({ isManual: true });
         } catch (err) {
             if (!mountedRef.current) return;
+            const msg =
+                err?.response?.data?.message ||
+                'Gagal memeriksa status terbaru dari server. Periksa koneksi Anda dan coba lagi.';
             setStatusNotice({
                 type: 'error',
-                text:
-                    err?.response?.data?.message ||
-                    'Gagal memeriksa status terbaru dari server. Periksa koneksi Anda dan coba lagi.',
+                text: msg,
             });
+            notifyApiError(err, msg);
         } finally {
             inFlightManualRef.current = false;
             if (mountedRef.current) {
@@ -199,9 +214,8 @@ export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
         await handleModalRefresh();
     };
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     const userState = syncedUser || currentUser || getStoredUser();
@@ -256,6 +270,14 @@ export default function WaitingInvitationPage({ currentUser, onUserUpdated }) {
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
+                            <button
+                                type="button"
+                                onClick={openProfileModal}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer transition"
+                            >
+                                <UserPen className="w-3.5 h-3.5 text-blue-400" />
+                                <span className="hidden sm:inline">Profil Saya</span>
+                            </button>
                             <button
                                 type="button"
                                 onClick={() => setInviteModalOpen(true)}

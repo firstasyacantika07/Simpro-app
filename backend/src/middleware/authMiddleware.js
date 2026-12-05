@@ -35,7 +35,7 @@ async function authenticateToken(req, res, next) {
     try {
         const decoded = verifyAccessToken(token);
         const [rows] = await db.query(
-            `SELECT id, nama, email, posisi, role, is_active, deleted_at,
+            `SELECT id, nama, email, no_telepon, avatar, posisi, role, is_active, deleted_at,
                     COALESCE(token_version, 1) AS token_version
              FROM users
              WHERE id = ?
@@ -106,6 +106,8 @@ async function authenticateToken(req, res, next) {
             id: dbUser.id,
             nama: dbUser.nama,
             email: dbUser.email,
+            no_telepon: dbUser.no_telepon || null,
+            avatar: dbUser.avatar || null,
             role: systemRole,
             posisi,
             token_version: dbTokenVersion,

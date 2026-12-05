@@ -11,6 +11,7 @@ import {
     XCircle,
 } from 'lucide-react';
 import apiClient, { getStoredUser, setAuthSession } from '../api/axiosClient';
+import { useToast } from '../context/toastContext';
 import RoleBadge from './workspace/RoleBadge';
 import { normalizeWorkspaceRole } from '../context/ProjectWorkspaceContext';
 import { formatDateId, formatDateTimeId } from '../utils/formatters';
@@ -23,6 +24,7 @@ export default function InvitationModal({
     onRefresh,
     onAccepted,
 }) {
+    const { showSuccess, showInfo, notifyApiError } = useToast();
     const [activeSubTab, setActiveSubTab] = useState('invitations');
     const [busyId, setBusyId] = useState(null);
     const [rejectReasonMap, setRejectReasonMap] = useState({});
@@ -50,17 +52,21 @@ export default function InvitationModal({
                         : {}),
                 });
             }
+            const msg = res.data?.message || `Anda bergabung ke proyek ${inv.nama_proyek}.`;
             setFeedback({
                 type: 'success',
-                text: res.data?.message || `Anda bergabung ke proyek ${inv.nama_proyek}.`,
+                text: msg,
             });
+            showSuccess(msg);
             await onRefresh?.();
             onAccepted?.(res.data);
         } catch (err) {
+            const msg = err?.response?.data?.message || 'Gagal menerima undangan proyek.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menerima undangan proyek.',
+                text: msg,
             });
+            notifyApiError(err, msg);
         } finally {
             setBusyId(null);
         }
@@ -73,16 +79,20 @@ export default function InvitationModal({
             const res = await apiClient.post(`/api/invitations/${inv.id}/reject`, {
                 reason: rejectReasonMap[inv.id] || '',
             });
+            const msg = res.data?.message || 'Undangan proyek ditolak.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Undangan proyek ditolak.',
+                text: msg,
             });
+            showInfo(msg);
             await onRefresh?.();
         } catch (err) {
+            const msg = err?.response?.data?.message || 'Gagal menolak undangan proyek.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menolak undangan proyek.',
+                text: msg,
             });
+            notifyApiError(err, msg);
         } finally {
             setBusyId(null);
         }
@@ -153,15 +163,16 @@ export default function InvitationModal({
 
                 {/* Body */}
                 <div className="p-6 overflow-y-auto space-y-4 flex-1">
-                    {feedback.text && (
-                        <div
-                            className={`px-4 py-3 rounded-xl text-xs border ${
-                                feedback.type === 'error'
-                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            }`}
-                        >
-                            {feedback.text}
+                    {feedback.type === 'error' && feedback.text && (
+                        <div className="px-4 py-3 rounded-xl text-xs border bg-rose-500/10 border-rose-500/30 text-rose-300 flex items-center justify-between gap-2">
+                            <span>{feedback.text}</span>
+                            <button
+                                type="button"
+                                onClick={() => setFeedback({ type: '', text: '' })}
+                                className="text-rose-200 hover:text-white cursor-pointer"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
                         </div>
                     )}
 

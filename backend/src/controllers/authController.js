@@ -47,7 +47,10 @@ async function getUserProjectMemberships(userId, email = '') {
     `SELECT pm.project_id, pm.role_code, pm.status, p.nama_proyek, p.lokasi, p.status AS status_proyek
      FROM project_members pm
      INNER JOIN proyek p ON p.id = pm.project_id
-     WHERE pm.user_id = ? AND pm.status = 'active'
+     WHERE pm.user_id = ?
+       AND pm.status = 'active'
+       AND p.deleted_at IS NULL
+       AND COALESCE(p.is_archived, 0) = 0
      ORDER BY pm.project_id ASC`,
     [userId]
   );
@@ -61,6 +64,8 @@ async function getUserProjectMemberships(userId, email = '') {
      INNER JOIN proyek p ON p.id = pa.proyek_id
      WHERE (pa.user_id = ? OR LOWER(pa.email) = LOWER(?))
        AND pa.status IN ('active', 'accepted')
+       AND p.deleted_at IS NULL
+       AND COALESCE(p.is_archived, 0) = 0
      ORDER BY pa.proyek_id ASC`,
     [userId, email || '']
   );
@@ -78,6 +83,8 @@ async function buildEnrichedUserContext(userRow, preferredProjectId = null) {
       id: userRow.id,
       nama: userRow.nama,
       email: userRow.email,
+      no_telepon: userRow.no_telepon || '',
+      avatar: userRow.avatar || null,
       role: 'super_admin',
       posisi: null,
       posisi_label: 'Super Admin',
@@ -123,6 +130,8 @@ async function buildEnrichedUserContext(userRow, preferredProjectId = null) {
     id: userRow.id,
     nama: userRow.nama,
     email: userRow.email,
+    no_telepon: userRow.no_telepon || '',
+    avatar: userRow.avatar || null,
     role: systemRole === 'user' ? 'user' : systemRole,
     posisi: resolvedPosisi,
     posisi_label: getPosisiDisplayLabel(resolvedPosisi),
@@ -188,7 +197,7 @@ async function login(req, res) {
 
   try {
     const [rows] = await db.query(
-      `SELECT id, nama, email, password, posisi, role, is_active, deleted_at,
+      `SELECT id, nama, email, no_telepon, avatar, password, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version
        FROM users
        WHERE LOWER(email) = LOWER(?) OR LOWER(nama) = LOWER(?)
@@ -434,7 +443,7 @@ async function refresh(req, res) {
 
     const userId = decoded?.id || tokenRecord.user_id;
     const [userRows] = await db.query(
-      `SELECT id, nama, email, posisi, role, is_active, deleted_at,
+      `SELECT id, nama, email, no_telepon, avatar, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version
        FROM users WHERE id = ? LIMIT 1`,
       [userId]
@@ -506,7 +515,7 @@ async function getProfile(req, res) {
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     const [rows] = await db.query(
-      `SELECT id, nama, email, posisi, role, is_active, deleted_at,
+      `SELECT id, nama, email, no_telepon, avatar, posisi, role, is_active, deleted_at,
               COALESCE(token_version, 1) AS token_version, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [decoded.id]
@@ -579,6 +588,189 @@ async function getProfile(req, res) {
   }
 }
 
+async function updateProfile(req, res) {
+  const authenticatedUserId = Number(req.user?.id);
+  if (!authenticatedUserId) {
+    return res.status(401).json({ message: 'Pengguna belum terautentikasi.' });
+  }
+
+  // Tolak upaya pengeditan akun pengguna lain melalui payload user_id / id
+  const requestedBodyUserId = req.body?.user_id ?? req.body?.id;
+  if (
+    requestedBodyUserId !== undefined &&
+    requestedBodyUserId !== null &&
+    String(requestedBodyUserId).trim() !== '' &&
+    Number(requestedBodyUserId) !== authenticatedUserId
+  ) {
+    return res.status(403).json({
+      message: 'Akses ditolak. Anda hanya dapat mengubah profil akun Anda sendiri.',
+    });
+  }
+
+  const nama = String(req.body?.nama ?? '').trim();
+  const noTeleponRaw =
+    req.body?.no_telepon !== undefined && req.body?.no_telepon !== null
+      ? String(req.body.no_telepon).trim()
+      : null;
+  const avatarInput = req.body?.avatar;
+
+  const currentPassword = String(
+    req.body?.current_password ?? req.body?.password_lama ?? ''
+  );
+  const newPassword = String(
+    req.body?.new_password ?? req.body?.password_baru ?? req.body?.password ?? ''
+  );
+  const confirmPassword =
+    req.body?.confirm_password !== undefined
+      ? String(req.body.confirm_password)
+      : newPassword;
+
+  if (!nama || nama.length < 2 || nama.length > 100) {
+    return res.status(400).json({
+      message: 'Nama lengkap wajib diisi (2–100 karakter).',
+    });
+  }
+
+  if (noTeleponRaw) {
+    if (noTeleponRaw.length < 7 || noTeleponRaw.length > 25 || !/^[0-9+\-\s()]+$/.test(noTeleponRaw)) {
+      return res.status(400).json({
+        message: 'Format nomor telepon tidak valid (7–25 digit/simbol telepon).',
+      });
+    }
+  }
+
+  let validatedAvatar;
+  if (avatarInput !== undefined) {
+    if (avatarInput === null || String(avatarInput).trim() === '') {
+      validatedAvatar = null;
+    } else {
+      const avatarStr = String(avatarInput).trim();
+      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(avatarStr)) {
+        return res.status(400).json({
+          message: 'Format foto profil tidak valid. Gunakan gambar PNG, JPG, atau WebP.',
+        });
+      }
+      if (avatarStr.length > 3 * 1024 * 1024) {
+        return res.status(400).json({
+          message: 'Ukuran foto profil terlalu besar (maksimal sekitar 2 MB).',
+        });
+      }
+      validatedAvatar = avatarStr;
+    }
+  }
+
+  if (newPassword) {
+    if (!currentPassword) {
+      return res.status(400).json({
+        message: 'Password saat ini wajib diisi untuk mengganti password.',
+      });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({
+        message: 'Password baru minimal 6 karakter.',
+      });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({
+        message: 'Konfirmasi password baru tidak cocok.',
+      });
+    }
+  }
+
+  try {
+    const [rows] = await db.query(
+      `SELECT id, nama, email, no_telepon, avatar, password, posisi, role, is_active, deleted_at,
+              COALESCE(token_version, 1) AS token_version, created_at
+       FROM users
+       WHERE id = ? AND deleted_at IS NULL
+       LIMIT 1`,
+      [authenticatedUserId]
+    );
+
+    const existing = rows?.[0];
+    if (!existing) {
+      return res.status(404).json({ message: 'Akun pengguna tidak ditemukan.' });
+    }
+
+    let nextHashedPassword = null;
+    if (newPassword) {
+      const isCurrentValid = await bcrypt.compare(currentPassword, String(existing.password || ''));
+      if (!isCurrentValid) {
+        return res.status(400).json({
+          message: 'Password saat ini tidak sesuai.',
+        });
+      }
+      nextHashedPassword = await bcrypt.hash(newPassword, 10);
+    }
+
+    const updateFields = ['nama = ?', 'no_telepon = ?'];
+    const updateValues = [nama, noTeleponRaw || null];
+
+    if (validatedAvatar !== undefined) {
+      updateFields.push('avatar = ?');
+      updateValues.push(validatedAvatar);
+    }
+    if (nextHashedPassword) {
+      updateFields.push('password = ?');
+      updateValues.push(nextHashedPassword);
+    }
+
+    updateValues.push(authenticatedUserId);
+    await db.query(`UPDATE users SET ${updateFields.join(', ')} WHERE id = ?`, updateValues);
+
+    const [freshRows] = await db.query(
+      `SELECT id, nama, email, no_telepon, avatar, posisi, role, is_active, deleted_at,
+              COALESCE(token_version, 1) AS token_version, created_at
+       FROM users WHERE id = ? LIMIT 1`,
+      [authenticatedUserId]
+    );
+    const freshUserRow = freshRows[0];
+    const enrichedUser = await buildEnrichedUserContext(freshUserRow);
+    const pendingInvitations =
+      enrichedUser.role === 'super_admin'
+        ? []
+        : await listPendingInvitationsForUser(freshUserRow);
+
+    await logActivity(db, {
+      actorUserId: authenticatedUserId,
+      actorRole: enrichedUser.role,
+      action: 'PROFILE_UPDATED',
+      entityType: 'users',
+      entityId: authenticatedUserId,
+      details: {
+        updated_fields: [
+          'nama',
+          ...(noTeleponRaw !== undefined ? ['no_telepon'] : []),
+          ...(validatedAvatar !== undefined ? ['avatar'] : []),
+          ...(nextHashedPassword ? ['password'] : []),
+        ],
+      },
+      ipAddress: getClientIp(req),
+    });
+
+    return res.json({
+      message: nextHashedPassword
+        ? 'Profil dan password Anda berhasil diperbarui.'
+        : 'Profil Anda berhasil diperbarui.',
+      user: {
+        ...enrichedUser,
+        pending_invitations: pendingInvitations,
+        created_at: freshUserRow.created_at,
+      },
+    });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        message: 'Nama pengguna sudah digunakan oleh akun lain.',
+      });
+    }
+    console.error('Update profile error:', err);
+    return res.status(500).json({
+      message: 'Gagal memperbarui profil pengguna.',
+    });
+  }
+}
+
 module.exports = {
   login,
   register,
@@ -586,6 +778,7 @@ module.exports = {
   refresh,
   logout,
   getProfile,
+  updateProfile,
   buildEnrichedUserContext,
   issueAuthSession,
 };

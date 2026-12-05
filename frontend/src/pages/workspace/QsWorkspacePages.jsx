@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
     ClipboardCheck,
     History,
@@ -14,9 +15,6 @@ import {
     Clock,
     X,
     RefreshCw,
-    Building2,
-    MapPin,
-    Layers,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -33,6 +31,8 @@ import {
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import { useToast } from '../../context/toastContext';
 
 function createRepeaterRow(buildings = []) {
     const firstBuilding = buildings[0] || null;
@@ -54,9 +54,12 @@ export default function QsWorkspacePages({
         projectId,
         project,
         buildings,
+        members,
+        activitySummary,
         currentUser,
         refreshWorkspace,
     } = useProjectWorkspace();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
 
     const [reports, setReports] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -79,6 +82,21 @@ export default function QsWorkspacePages({
     const [revisions, setRevisions] = useState([]);
     const [loadingRevisions, setLoadingRevisions] = useState(false);
 
+    // Modal Revisi Laporan (bekerja langsung di section history, overview, maupun input)
+    const [revisingReport, setRevisingReport] = useState(null);
+    const [revisionForm, setRevisionForm] = useState({
+        bangunan_id: '',
+        nama_bangunan: '',
+        tanggal_laporan: new Date().toISOString().slice(0, 10),
+        cuaca: 'Cerah',
+        uraian_pekerjaan: '',
+        bobot_realisasi: '',
+        catatan: '',
+        dokumentasi: '',
+        revision_note: '',
+    });
+    const [savingRevision, setSavingRevision] = useState(false);
+
     useEffect(() => {
         if (!editingReportId && buildings.length > 0 && rows.length === 1 && !rows[0].bangunan_id) {
             setRows([createRepeaterRow(buildings)]);
@@ -93,14 +111,16 @@ export default function QsWorkspacePages({
             const list = Array.isArray(res.data) ? res.data : res.data?.data || [];
             setReports(list);
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memuat laporan progress.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memuat laporan progress.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setLoading(false);
         }
-    }, [projectId]);
+    }, [projectId, notifyApiError]);
 
     useEffect(() => {
         loadReports();
@@ -260,10 +280,12 @@ export default function QsWorkspacePages({
     const handleSaveProgress = async (targetStatus) => {
         const invalidRow = rows.find((r) => !String(r.uraian_pekerjaan || '').trim());
         if (invalidRow) {
+            const warnMsg = 'Setiap baris bangunan pada form wajib memiliki uraian pekerjaan.';
             setFeedback({
                 type: 'error',
-                text: 'Setiap baris bangunan pada form wajib memiliki uraian pekerjaan.',
+                text: warnMsg,
             });
+            showWarning(warnMsg);
             return;
         }
 
@@ -291,13 +313,15 @@ export default function QsWorkspacePages({
                             ? 'Submit revisi laporan progress'
                             : 'Simpan pembaruan draft'),
                 });
+                const okMsg =
+                    targetStatus === 'draft'
+                        ? 'Draft laporan progress berhasil diperbarui.'
+                        : 'Laporan progress berhasil disubmit dan dicatat ke histori revisi.';
                 setFeedback({
                     type: 'success',
-                    text:
-                        targetStatus === 'draft'
-                            ? 'Draft laporan progress berhasil diperbarui.'
-                            : 'Laporan progress berhasil disubmit dan dicatat ke histori revisi.',
+                    text: okMsg,
                 });
+                showSuccess(okMsg);
             } else {
                 for (const r of rows) {
                     await apiClient.post('/api/progress', {
@@ -314,13 +338,15 @@ export default function QsWorkspacePages({
                         status: targetStatus,
                     });
                 }
+                const okMsg =
+                    targetStatus === 'draft'
+                        ? `${rows.length} baris laporan disimpan sebagai Draft.`
+                        : `${rows.length} baris laporan progress harian berhasil disubmit.`;
                 setFeedback({
                     type: 'success',
-                    text:
-                        targetStatus === 'draft'
-                            ? `${rows.length} baris laporan disimpan sebagai Draft.`
-                            : `${rows.length} baris laporan progress harian berhasil disubmit.`,
+                    text: okMsg,
                 });
+                showSuccess(okMsg);
             }
 
             resetForm();
@@ -329,40 +355,168 @@ export default function QsWorkspacePages({
                 await refreshWorkspace();
             }
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menyimpan laporan progress.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menyimpan laporan progress.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSubmitting(false);
         }
     };
 
     const startEditReport = (report) => {
+        if (!report) return;
         if (typeof onEditReport === 'function') {
             onEditReport(report);
             return;
         }
-        setEditingReportId(report.id);
-        setTanggalLaporan(
-            report.tanggal_laporan
+        setRevisingReport(report);
+        setRevisionForm({
+            bangunan_id: report.bangunan_id ? String(report.bangunan_id) : '',
+            nama_bangunan: report.nama_bangunan || '',
+            tanggal_laporan: report.tanggal_laporan
                 ? String(report.tanggal_laporan).slice(0, 10)
-                : new Date().toISOString().slice(0, 10)
-        );
-        setCuaca(report.cuaca || 'Cerah');
-        setDokumentasi(report.dokumentasi || '');
-        setRevisionNote('');
-        setRows([
-            {
-                uid: `edit-${report.id}`,
-                bangunan_id: report.bangunan_id ? String(report.bangunan_id) : '',
-                nama_bangunan: report.nama_bangunan || '',
-                uraian_pekerjaan: report.uraian_pekerjaan || '',
-                bobot_realisasi: String(report.bobot_realisasi ?? ''),
-                catatan: report.catatan || '',
-            },
-        ]);
+                : new Date().toISOString().slice(0, 10),
+            cuaca: report.cuaca || 'Cerah',
+            uraian_pekerjaan: report.uraian_pekerjaan || '',
+            bobot_realisasi: String(report.bobot_realisasi ?? ''),
+            catatan: report.catatan || '',
+            dokumentasi: report.dokumentasi || '',
+            revision_note: '',
+        });
     };
+
+    const handleRevisionFileChange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            setRevisionForm((prev) => ({
+                ...prev,
+                dokumentasi: String(reader.result || ''),
+            }));
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const handleSaveRevisionModal = async (targetStatus) => {
+        if (!revisingReport || savingRevision) return;
+
+        const cleanUraian = String(revisionForm.uraian_pekerjaan || '').trim();
+        if (!cleanUraian) {
+            showWarning('Uraian pekerjaan wajib diisi.');
+            return;
+        }
+
+        const bobotNum = Number(revisionForm.bobot_realisasi);
+        if (
+            String(revisionForm.bobot_realisasi).trim() === '' ||
+            !Number.isFinite(bobotNum) ||
+            bobotNum < 0 ||
+            bobotNum > 100
+        ) {
+            showWarning('Bobot realisasi harus berupa angka antara 0 sampai 100.');
+            return;
+        }
+
+        setSavingRevision(true);
+        try {
+            const selectedBuilding = buildings.find(
+                (b) => String(b.id) === String(revisionForm.bangunan_id)
+            );
+            const payload = {
+                proyek_id: Number(projectId),
+                bangunan_id: revisionForm.bangunan_id ? Number(revisionForm.bangunan_id) : null,
+                nama_bangunan: selectedBuilding
+                    ? selectedBuilding.nama_bangunan
+                    : revisionForm.nama_bangunan || null,
+                pelaksana: currentUser?.nama || revisingReport.pelaksana || null,
+                uraian_pekerjaan: cleanUraian,
+                tanggal_laporan: revisionForm.tanggal_laporan || new Date().toISOString().slice(0, 10),
+                bobot_realisasi: Number(Math.min(Math.max(bobotNum, 0), 100).toFixed(2)),
+                catatan: revisionForm.catatan?.trim() || null,
+                cuaca: revisionForm.cuaca || 'Cerah',
+                ...(revisionForm.dokumentasi ? { dokumentasi: revisionForm.dokumentasi } : {}),
+                status: targetStatus,
+                revision_note:
+                    revisionForm.revision_note.trim() ||
+                    (targetStatus === 'submitted'
+                        ? 'Revisi dan submit ulang laporan progress'
+                        : 'Simpan revisi sebagai draft'),
+            };
+
+            const res = await apiClient.put(`/api/progress/${revisingReport.id}`, payload);
+            const okMsg =
+                targetStatus === 'draft'
+                    ? 'Revisi laporan disimpan sebagai Draft.'
+                    : 'Revisi laporan progress berhasil disimpan dan diperbarui.';
+
+            showSuccess(okMsg);
+            const revisedId = revisingReport.id;
+            setRevisingReport(null);
+
+            await loadReports();
+            if (targetStatus === 'submitted') {
+                await refreshWorkspace();
+            }
+
+            if (detailReport && Number(detailReport.id) === Number(revisedId)) {
+                setDetailReport((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              ...payload,
+                              status: targetStatus,
+                              revision_count:
+                                  res.data?.revision_count ?? Number(prev.revision_count || 0) + 1,
+                          }
+                        : null
+                );
+                try {
+                    const revRes = await apiClient.get(`/api/progress/${revisedId}/revisions`);
+                    setRevisions(revRes.data?.data || []);
+                } catch {
+                    // Abaikan jika gagal memuat ulang histori
+                }
+            }
+        } catch (err) {
+            const errMsg =
+                err?.response?.data?.message || 'Gagal menyimpan revisi laporan progress.';
+            notifyApiError(err, errMsg);
+        } finally {
+            setSavingRevision(false);
+        }
+    };
+
+    const handleCloseRevisionModal = useCallback(() => {
+        if (savingRevision) return;
+        setRevisingReport(null);
+    }, [savingRevision]);
+
+    useEffect(() => {
+        if (!revisingReport && !detailReport) return undefined;
+        const onKeyDown = (event) => {
+            if (event.key !== 'Escape') return;
+            if (revisingReport) {
+                if (!savingRevision) {
+                    setRevisingReport(null);
+                }
+                return;
+            }
+            if (detailReport) {
+                setDetailReport(null);
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            document.body.style.overflow = previousOverflow;
+        };
+    }, [revisingReport, detailReport, savingRevision]);
 
     const openReportDetail = async (report) => {
         setDetailReport(report);
@@ -380,81 +534,109 @@ export default function QsWorkspacePages({
 
     return (
         <div className="space-y-6">
-            {feedback.text && (
-                <div
-                    className={`px-4 py-3 rounded-xl text-xs border ${
-                        feedback.type === 'error'
-                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    }`}
-                >
-                    {feedback.text}
-                </div>
-            )}
-
             {/* INFORMASI PROYEK */}
             {section === 'project-info' && (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4">
-                        <div className="flex items-center gap-2 text-white font-bold text-sm">
-                            <Building2 className="w-4 h-4 text-blue-400" />
-                            <span>Informasi Proyek</span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <span className="text-slate-400 block">Nama Proyek</span>
-                                <strong className="text-sm text-white mt-1 block">
-                                    {project?.nama_proyek || `Proyek #${projectId}`}
-                                </strong>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5">
-                                <span className="text-slate-400 block">Status</span>
-                                <strong className="text-sm text-emerald-400 mt-1 block">
-                                    {project?.status || 'Berjalan'}
-                                </strong>
-                            </div>
-                            <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 sm:col-span-2">
-                                <span className="text-slate-400 flex items-center gap-1">
-                                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                                    <span>Lokasi</span>
-                                </span>
-                                <div className="text-slate-200 mt-1">{project?.lokasi || '-'}</div>
-                            </div>
-                            {project?.nomor_kontrak && (
-                                <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-3.5 sm:col-span-2">
-                                    <span className="text-slate-400 block">Nomor Kontrak</span>
-                                    <div className="text-slate-200 mt-1">{project.nomor_kontrak}</div>
-                                </div>
-                            )}
-                        </div>
-                    </div>
+                <div className="space-y-6">
+                    <ProjectInfoSummaryGrid
+                        project={project}
+                        projectId={projectId}
+                        buildings={buildings}
+                        members={members}
+                        activitySummary={activitySummary}
+                    />
 
-                    <div className="lg:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-white font-bold text-sm">
-                                <Layers className="w-4 h-4 text-emerald-400" />
-                                <span>Daftar Bangunan / Zona ({buildings.length})</span>
+                    {/* Laporan Terbaru untuk Akses Cepat Detail & Revisi */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-sm font-bold text-white">
+                                    Laporan Progress Terbaru
+                                </h2>
+                                <p className="text-[11px] text-slate-400">
+                                    Tinjau detail atau lakukan revisi laporan langsung dari ringkasan QS.
+                                </p>
                             </div>
+                            <button
+                                type="button"
+                                onClick={loadReports}
+                                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                title="Muat ulang laporan"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                            </button>
                         </div>
-                        <div className="space-y-2 max-h-72 overflow-y-auto">
-                            {buildings.map((b) => (
-                                <div
-                                    key={b.id}
-                                    className="flex items-center justify-between bg-[#131c2e] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
-                                >
-                                    <span className="font-medium text-white">
-                                        {b.nama_bangunan}
-                                    </span>
-                                    <span className="font-bold text-emerald-400 tabular-nums">
-                                        {Number(b.persentase_progres || 0)}%
-                                    </span>
-                                </div>
-                            ))}
-                            {buildings.length === 0 && (
-                                <div className="text-xs text-slate-500 py-6 text-center">
-                                    Belum ada data bangunan pada proyek ini.
-                                </div>
-                            )}
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                    <tr>
+                                        <th className="px-4 py-3">Tanggal</th>
+                                        <th className="px-4 py-3">Bangunan</th>
+                                        <th className="px-4 py-3">Uraian Pekerjaan</th>
+                                        <th className="px-4 py-3">Bobot</th>
+                                        <th className="px-4 py-3">Status</th>
+                                        <th className="px-4 py-3">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {reports.slice(0, 6).map((r) => {
+                                        const st = r.status || 'submitted';
+                                        return (
+                                            <tr key={r.id} className="hover:bg-slate-900/40">
+                                                <td className="px-4 py-3 whitespace-nowrap">
+                                                    {String(r.tanggal_laporan || '').slice(0, 10)}
+                                                </td>
+                                                <td className="px-4 py-3 font-medium text-white">
+                                                    {r.nama_bangunan || '-'}
+                                                </td>
+                                                <td className="px-4 py-3">{r.uraian_pekerjaan}</td>
+                                                <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                    {Number(r.bobot_realisasi || 0)}%
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <span
+                                                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                                            st === 'draft'
+                                                                ? 'bg-amber-500/15 text-amber-300'
+                                                                : 'bg-emerald-500/15 text-emerald-300'
+                                                        }`}
+                                                    >
+                                                        {st}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openReportDetail(r)}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                        >
+                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <span>Detail</span>
+                                                        </button>
+                                                        <PermissionGuard permission="progress.create" silent>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => startEditReport(r)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer"
+                                                            >
+                                                                <Edit3 className="w-3.5 h-3.5" />
+                                                                <span>Revisi Laporan</span>
+                                                            </button>
+                                                        </PermissionGuard>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    {reports.length === 0 && (
+                                        <tr>
+                                            <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                                Belum ada laporan progress tersimpan.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -602,6 +784,101 @@ export default function QsWorkspacePages({
                                     </ResponsiveContainer>
                                 </div>
                             )}
+                        </div>
+                    </div>
+
+                    {/* Laporan Terbaru untuk Akses Cepat Detail & Revisi */}
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-sm font-bold text-white">
+                                    Laporan Progress Terbaru
+                                </h2>
+                                <p className="text-[11px] text-slate-400">
+                                    Tinjau detail atau lakukan revisi laporan langsung dari ringkasan QS.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={loadReports}
+                                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                title="Muat ulang laporan"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                            </button>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                    <tr>
+                                        <th className="px-4 py-3">Tanggal</th>
+                                        <th className="px-4 py-3">Bangunan</th>
+                                        <th className="px-4 py-3">Uraian Pekerjaan</th>
+                                        <th className="px-4 py-3">Bobot</th>
+                                        <th className="px-4 py-3">Status</th>
+                                        <th className="px-4 py-3">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {reports.slice(0, 6).map((r) => {
+                                        const st = r.status || 'submitted';
+                                        return (
+                                            <tr key={r.id} className="hover:bg-slate-900/40">
+                                                <td className="px-4 py-3 whitespace-nowrap">
+                                                    {String(r.tanggal_laporan || '').slice(0, 10)}
+                                                </td>
+                                                <td className="px-4 py-3 font-medium text-white">
+                                                    {r.nama_bangunan || '-'}
+                                                </td>
+                                                <td className="px-4 py-3">{r.uraian_pekerjaan}</td>
+                                                <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                    {Number(r.bobot_realisasi || 0)}%
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <span
+                                                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                                            st === 'draft'
+                                                                ? 'bg-amber-500/15 text-amber-300'
+                                                                : 'bg-emerald-500/15 text-emerald-300'
+                                                        }`}
+                                                    >
+                                                        {st}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openReportDetail(r)}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                        >
+                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <span>Detail</span>
+                                                        </button>
+                                                        <PermissionGuard permission="progress.create" silent>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => startEditReport(r)}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer"
+                                                            >
+                                                                <Edit3 className="w-3.5 h-3.5" />
+                                                                <span>Revisi Laporan</span>
+                                                            </button>
+                                                        </PermissionGuard>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    {reports.length === 0 && (
+                                        <tr>
+                                            <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                                Belum ada laporan progress tersimpan.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
@@ -943,23 +1220,25 @@ export default function QsWorkspacePages({
                                                 {Number(r.revision_count || 0)}x
                                             </td>
                                             <td className="px-4 py-3">
-                                                <div className="flex items-center gap-1.5">
+                                                <div className="flex items-center gap-1.5 relative z-10">
                                                     <button
                                                         type="button"
                                                         onClick={() => openReportDetail(r)}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition"
                                                     >
                                                         <Eye className="w-3.5 h-3.5" />
                                                         <span>Detail</span>
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => startEditReport(r)}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 cursor-pointer"
-                                                    >
-                                                        <Edit3 className="w-3.5 h-3.5" />
-                                                        <span>Revisi</span>
-                                                    </button>
+                                                    <PermissionGuard permission="progress.create" silent>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => startEditReport(r)}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer transition"
+                                                        >
+                                                            <Edit3 className="w-3.5 h-3.5" />
+                                                            <span>Revisi Laporan</span>
+                                                        </button>
+                                                    </PermissionGuard>
                                                 </div>
                                             </td>
                                         </tr>
@@ -976,30 +1255,49 @@ export default function QsWorkspacePages({
                         </table>
                     </div>
 
-                    {/* Modal Report Detail + Revision History */}
-                    {detailReport && (
-                        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 overflow-y-auto">
-                            <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-6 max-w-2xl w-full space-y-5 my-8">
-                                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                                    <div>
-                                        <h3 className="text-base font-bold text-white">
-                                            Detail Laporan Progress #{detailReport.id}
-                                        </h3>
-                                        <p className="text-xs text-slate-400">
-                                            Tanggal:{' '}
-                                            {String(detailReport.tanggal_laporan || '').slice(0, 10)}{' '}
-                                            · Cuaca: {detailReport.cuaca || '-'}
-                                        </p>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setDetailReport(null)}
-                                        className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-                                    >
-                                        <X className="w-4 h-4" />
-                                    </button>
-                                </div>
+                </div>
+            )}
 
+            {/* Modal Detail Laporan + Revision History via React Portal */}
+            {detailReport &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="qs-detail-modal-title"
+                        onClick={() => setDetailReport(null)}
+                        className="fixed inset-0 z-[9990] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="simpro-modal-enter bg-[#0e1626] border border-slate-700 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+                        >
+                            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                                <div>
+                                    <h3
+                                        id="qs-detail-modal-title"
+                                        className="text-base font-bold text-white"
+                                    >
+                                        Detail Laporan Progress #{detailReport.id}
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        Tanggal:{' '}
+                                        {String(detailReport.tanggal_laporan || '').slice(0, 10)}{' '}
+                                        · Cuaca: {detailReport.cuaca || '-'}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setDetailReport(null)}
+                                    className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                                    aria-label="Tutup modal detail"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                                     <div className="bg-[#131c2e] rounded-xl p-3">
                                         <span className="text-slate-400">Bangunan / Zona:</span>
@@ -1043,9 +1341,21 @@ export default function QsWorkspacePages({
 
                                 {/* Revision History */}
                                 <div className="space-y-2 border-t border-slate-800 pt-4">
-                                    <h4 className="text-xs font-bold uppercase tracking-wider text-blue-400">
-                                        Revision History ({revisions.length})
-                                    </h4>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-blue-400">
+                                            Revision History ({revisions.length})
+                                        </h4>
+                                        <PermissionGuard permission="progress.create" silent>
+                                            <button
+                                                type="button"
+                                                onClick={() => startEditReport(detailReport)}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition"
+                                            >
+                                                <Edit3 className="w-3.5 h-3.5" />
+                                                <span>Revisi Laporan</span>
+                                            </button>
+                                        </PermissionGuard>
+                                    </div>
                                     {loadingRevisions ? (
                                         <p className="text-xs text-slate-400">
                                             Memuat histori revisi...
@@ -1063,10 +1373,12 @@ export default function QsWorkspacePages({
                                                 >
                                                     <div className="flex items-center justify-between">
                                                         <span className="font-bold text-white">
-                                                            Revisi #{rev.revision_no} ({rev.status_snapshot})
+                                                            Revisi #{rev.revision_no} (
+                                                            {rev.status_snapshot})
                                                         </span>
                                                         <span className="text-emerald-400 font-semibold">
-                                                            Bobot: {Number(rev.bobot_realisasi || 0)}%
+                                                            Bobot:{' '}
+                                                            {Number(rev.bobot_realisasi || 0)}%
                                                         </span>
                                                     </div>
                                                     <div className="text-slate-300">
@@ -1075,9 +1387,9 @@ export default function QsWorkspacePages({
                                                     <div className="text-[11px] text-slate-500">
                                                         Oleh: {rev.direvisi_oleh || 'Sistem'} ·{' '}
                                                         {rev.created_at
-                                                            ? new Date(rev.created_at).toLocaleString(
-                                                                  'id-ID'
-                                                              )
+                                                            ? new Date(
+                                                                  rev.created_at
+                                                              ).toLocaleString('id-ID')
                                                             : ''}
                                                     </div>
                                                 </div>
@@ -1087,9 +1399,268 @@ export default function QsWorkspacePages({
                                 </div>
                             </div>
                         </div>
-                    )}
-                </div>
-            )}
+                    </div>,
+                    document.body
+                )}
+
+            {/* Modal Revisi Laporan Progress QS via React Portal */}
+            {revisingReport &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="qs-revision-modal-title"
+                        onClick={handleCloseRevisionModal}
+                        className="fixed inset-0 z-[9995] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="simpro-modal-enter bg-[#0e1626] border border-slate-700 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+                        >
+                            <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                                <div>
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-400">
+                                        Revisi Laporan Progress #{revisingReport.id}
+                                    </div>
+                                    <h3
+                                        id="qs-revision-modal-title"
+                                        className="text-base font-bold text-white mt-0.5"
+                                    >
+                                        Perbarui &amp; Catat Revisi Laporan
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        Status saat ini:{' '}
+                                        <span className="font-semibold text-slate-200">
+                                            {revisingReport.status || 'submitted'}
+                                        </span>{' '}
+                                        · Total revisi sebelumnya:{' '}
+                                        <span className="font-semibold text-slate-200">
+                                            {Number(revisingReport.revision_count || 0)}x
+                                        </span>
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={savingRevision}
+                                    onClick={handleCloseRevisionModal}
+                                    className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
+                                    aria-label="Tutup modal revisi"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    handleSaveRevisionModal('submitted');
+                                }}
+                                className="flex flex-col flex-1 min-h-0"
+                            >
+                                <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1">
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Tanggal Laporan *
+                                            </label>
+                                            <input
+                                                type="date"
+                                                value={revisionForm.tanggal_laporan}
+                                                disabled={savingRevision}
+                                                onChange={(e) =>
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        tanggal_laporan: e.target.value,
+                                                    }))
+                                                }
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Kondisi Cuaca
+                                            </label>
+                                            <select
+                                                value={revisionForm.cuaca}
+                                                disabled={savingRevision}
+                                                onChange={(e) =>
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        cuaca: e.target.value,
+                                                    }))
+                                                }
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            >
+                                                <option value="Cerah">Cerah</option>
+                                                <option value="Berawan">Berawan</option>
+                                                <option value="Gerimis">Gerimis</option>
+                                                <option value="Hujan">Hujan</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Bangunan / Zona
+                                            </label>
+                                            <select
+                                                value={revisionForm.bangunan_id}
+                                                disabled={savingRevision}
+                                                onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    const found = buildings.find(
+                                                        (b) => String(b.id) === String(val)
+                                                    );
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        bangunan_id: val,
+                                                        nama_bangunan: found
+                                                            ? found.nama_bangunan
+                                                            : '',
+                                                    }));
+                                                }}
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            >
+                                                <option value="">-- Umum / Tanpa Bangunan --</option>
+                                                {buildings.map((b) => (
+                                                    <option key={b.id} value={b.id}>
+                                                        {b.nama_bangunan}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                                        <div className="sm:col-span-8">
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Uraian Pekerjaan *
+                                            </label>
+                                            <input
+                                                type="text"
+                                                required
+                                                disabled={savingRevision}
+                                                value={revisionForm.uraian_pekerjaan}
+                                                onChange={(e) =>
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        uraian_pekerjaan: e.target.value,
+                                                    }))
+                                                }
+                                                placeholder="Masukkan uraian pekerjaan hasil revisi..."
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            />
+                                        </div>
+                                        <div className="sm:col-span-4">
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Bobot Realisasi (%) *
+                                            </label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="0.01"
+                                                disabled={savingRevision}
+                                                value={revisionForm.bobot_realisasi}
+                                                onChange={(e) =>
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        bobot_realisasi: e.target.value,
+                                                    }))
+                                                }
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs text-slate-400 mb-1">
+                                            Catatan / Kendala Lapangan
+                                        </label>
+                                        <textarea
+                                            rows={2}
+                                            disabled={savingRevision}
+                                            value={revisionForm.catatan}
+                                            onChange={(e) =>
+                                                setRevisionForm((p) => ({
+                                                    ...p,
+                                                    catatan: e.target.value,
+                                                }))
+                                            }
+                                            placeholder="Kendala material, cuaca, atau catatan tambahan..."
+                                            className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                        />
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Catatan / Alasan Revisi (Revision History)
+                                            </label>
+                                            <input
+                                                type="text"
+                                                disabled={savingRevision}
+                                                value={revisionForm.revision_note}
+                                                onChange={(e) =>
+                                                    setRevisionForm((p) => ({
+                                                        ...p,
+                                                        revision_note: e.target.value,
+                                                    }))
+                                                }
+                                                placeholder="Contoh: Penyesuaian bobot setelah opname..."
+                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-60"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">
+                                                Perbarui Foto / Dokumentasi (Opsional)
+                                            </label>
+                                            <input
+                                                type="file"
+                                                accept="image/*,.pdf"
+                                                disabled={savingRevision}
+                                                onChange={handleRevisionFileChange}
+                                                className="w-full text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 cursor-pointer disabled:opacity-60"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="px-5 py-3.5 border-t border-slate-800 bg-[#0b1220]/70 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        disabled={savingRevision}
+                                        onClick={handleCloseRevisionModal}
+                                        className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 cursor-pointer disabled:opacity-50"
+                                    >
+                                        Batal
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={savingRevision}
+                                        onClick={() => handleSaveRevisionModal('draft')}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                        <Save className="w-3.5 h-3.5" />
+                                        <span>{savingRevision ? 'Menyimpan...' : 'Simpan Draft'}</span>
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={savingRevision}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                        <Send className="w-3.5 h-3.5" />
+                                        <span>
+                                            {savingRevision
+                                                ? 'Menyimpan...'
+                                                : 'Simpan & Submit Revisi'}
+                                        </span>
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>,
+                    document.body
+                )}
         </div>
     );
 }

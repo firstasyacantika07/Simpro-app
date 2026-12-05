@@ -62,7 +62,6 @@ app.use('/api/superadmin', superAdminRoleRoutes);
 // Endpoint terproteksi
 app.use('/api/proyek', authenticateToken, proyekRoutes);
 app.use('/api/fitur', authenticateToken, mosExportRoutes);
-app.use('/api/fitur', authenticateToken, progressRoutes);
 app.use('/api/fitur', authenticateToken, fiturRoutes);
 app.use('/api', authenticateToken, mosRoutes);
 app.use('/api', authenticateToken, progressRoutes);

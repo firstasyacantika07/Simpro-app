@@ -12,17 +12,26 @@ import {
     Bell,
     Mail,
     Clock,
+    UserPen,
 } from 'lucide-react';
-import apiClient, { getStoredUser, logoutRequest } from '../api/axiosClient';
+import apiClient, { getStoredUser } from '../api/axiosClient';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
+import { useProfileModal } from '../context/profileModalContext';
+import { useToast } from '../context/toastContext';
 import AppSidebar from '../components/AppSidebar';
 import InvitationModal from '../components/InvitationModal';
+import PmProjectCrudPanel from '../components/workspace/PmProjectCrudPanel';
 import RoleBadge from '../components/workspace/RoleBadge';
 import { normalizeWorkspaceRole } from '../context/ProjectWorkspaceContext';
 import { isSuperAdminUser, normalizePosisiKey, getPositionDashboardPath, resolvePostLoginPath } from '../utils/roleRouting';
 
 export default function GlobalPortalPage({ currentUser }) {
     const navigate = useNavigate();
-    const [userState, setUserState] = useState(() => currentUser || getStoredUser());
+    const requestLogout = useLogoutConfirmation();
+    const { openProfileModal } = useProfileModal();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
+    const [acceptedUser, setAcceptedUser] = useState(null);
+    const userState = acceptedUser || currentUser || getStoredUser();
     const [projects, setProjects] = useState([]);
     const [pendingInvitations, setPendingInvitations] = useState([]);
     const [notifications, setNotifications] = useState([]);
@@ -41,9 +50,10 @@ export default function GlobalPortalPage({ currentUser }) {
     });
 
     const isSuperAdmin = isSuperAdminUser(userState);
-    const isPm =
-        isSuperAdmin ||
+    const isPurePm =
+        !isSuperAdmin &&
         normalizeWorkspaceRole(userState?.posisi || userState?.role) === 'pm';
+    const isPm = isSuperAdmin || isPurePm;
 
     const loadPortalData = useCallback(async () => {
         setLoading(true);
@@ -81,19 +91,23 @@ export default function GlobalPortalPage({ currentUser }) {
 
     const handleCreateProject = async (e) => {
         e.preventDefault();
-        if (!form.nama_proyek.trim() || !form.lokasi.trim()) return;
+        if (!form.nama_proyek.trim() || !form.lokasi.trim()) {
+            showWarning('Nama proyek dan lokasi wajib diisi.');
+            return;
+        }
         setCreating(true);
         try {
             const res = await apiClient.post('/api/proyek', form);
             setShowCreateModal(false);
             setForm({ nama_proyek: '', lokasi: '', tanggal_mulai: '', target_selesai: '' });
+            showSuccess('Proyek baru berhasil dibuat.');
             if (res.data?.id) {
                 navigate(`/projects/${res.data.id}/overview`);
             } else {
                 await loadPortalData();
             }
         } catch (err) {
-            alert(err?.response?.data?.message || 'Gagal membuat proyek baru.');
+            notifyApiError(err, 'Gagal membuat proyek baru.');
         } finally {
             setCreating(false);
         }
@@ -101,7 +115,7 @@ export default function GlobalPortalPage({ currentUser }) {
 
     const handleInvitationAccepted = async (acceptRes) => {
         if (acceptRes?.user) {
-            setUserState(acceptRes.user);
+            setAcceptedUser(acceptRes.user);
             const target = resolvePostLoginPath(acceptRes.user);
             if (target && target !== '/waiting-invitation') {
                 navigate(target, { replace: true });
@@ -111,9 +125,8 @@ export default function GlobalPortalPage({ currentUser }) {
         await loadPortalData();
     };
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     const unreadNotifCount = notifications.filter((n) => !n.is_read).length;
@@ -194,7 +207,7 @@ export default function GlobalPortalPage({ currentUser }) {
                                     <span>Dashboard Posisi</span>
                                 </Link>
                             ) : null}
-                            {isPm && (
+                            {isSuperAdmin && isPm && (
                                 <button
                                     type="button"
                                     onClick={() => setShowCreateModal(true)}
@@ -204,6 +217,14 @@ export default function GlobalPortalPage({ currentUser }) {
                                     <span>Proyek Baru</span>
                                 </button>
                             )}
+                            <button
+                                type="button"
+                                onClick={openProfileModal}
+                                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
+                            >
+                                <UserPen className="w-4 h-4 text-blue-400" />
+                                <span>Profil Saya</span>
+                            </button>
                             <button
                                 type="button"
                                 onClick={handleLogout}
@@ -241,8 +262,24 @@ export default function GlobalPortalPage({ currentUser }) {
                         </div>
                     )}
 
-                    {/* Daftar Proyek atau Empty State */}
-                    {loading ? (
+                    {/* Manajemen Proyek PM atau Daftar Proyek / Empty State */}
+                    {isPurePm ? (
+                        <PmProjectCrudPanel
+                            onSelectProject={(proj) => {
+                                if (proj?.id) {
+                                    navigate(`/projects/${proj.id}/overview`);
+                                }
+                            }}
+                            onOpenWorkspace={(proj) => {
+                                if (proj?.id) {
+                                    navigate(`/projects/${proj.id}/overview`);
+                                }
+                            }}
+                            onProjectsChanged={async () => {
+                                await loadPortalData();
+                            }}
+                        />
+                    ) : loading ? (
                         <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
                             <Loader2 className="w-7 h-7 text-blue-500 animate-spin" />
                             <span>Memuat daftar proyek Anda...</span>

@@ -14,6 +14,7 @@ import AuthLayout, {
     AUTH_BUTTON_PRIMARY_CLASS,
     AUTH_INPUT_CLASS,
 } from '../components/AuthLayout';
+import { useToast } from '../context/toastContext';
 import apiClient, { setAuthSession } from '../api/axiosClient';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -21,6 +22,7 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export default function Register() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
     const redirectTimerRef = useRef(null);
 
     const inviteToken = String(
@@ -112,19 +114,27 @@ export default function Register() {
         const trimmedEmail = formData.email.trim().toLowerCase();
 
         if (!trimmedName || !trimmedEmail || !formData.password) {
-            setError('Nama lengkap, email, dan password wajib diisi.');
+            const msg = 'Nama lengkap, email, dan password wajib diisi.';
+            setError(msg);
+            showWarning(msg);
             return;
         }
         if (!EMAIL_REGEX.test(trimmedEmail)) {
-            setError('Format email tidak valid.');
+            const msg = 'Format email tidak valid.';
+            setError(msg);
+            showWarning(msg);
             return;
         }
         if (!hasMinLength) {
-            setError('Password minimal 6 karakter.');
+            const msg = 'Password minimal 6 karakter.';
+            setError(msg);
+            showWarning(msg);
             return;
         }
         if (formData.password !== formData.confirmPassword) {
-            setError('Konfirmasi password tidak cocok dengan password.');
+            const msg = 'Konfirmasi password tidak cocok dengan password.';
+            setError(msg);
+            showWarning(msg);
             return;
         }
 
@@ -147,6 +157,7 @@ export default function Register() {
                 'Akun berhasil dibuat. Mengarahkan ke portal SIMPRO...';
 
             setSuccessMsg(message);
+            showSuccess(message);
             setFormData((prev) => ({
                 ...prev,
                 password: '',
@@ -170,11 +181,14 @@ export default function Register() {
             }, 900);
         } catch (err) {
             if (err.response?.status === 404) {
-                setError(
-                    'Endpoint registrasi (/api/auth/register) belum tersedia di server backend.'
-                );
+                const msg =
+                    'Endpoint registrasi (/api/auth/register) belum tersedia di server backend.';
+                setError(msg);
+                notifyApiError(err, msg);
             } else {
-                setError(err.response?.data?.message || 'Registrasi gagal.');
+                const msg = err.response?.data?.message || 'Registrasi gagal.';
+                setError(msg);
+                notifyApiError(err, msg);
             }
         } finally {
             setLoading(false);

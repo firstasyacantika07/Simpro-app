@@ -1,20 +1,20 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
-import { getStoredUser, logoutRequest } from '../api/axiosClient';
+import { getStoredUser } from '../api/axiosClient';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
 import { isRecognizedRole, resolvePostLoginPath, resolveActiveRoleLabel } from '../utils/roleRouting';
 
 export default function AccessDeniedPage({
     title = 'Akses Ditolak (403)',
     message = 'Anda tidak memiliki hak akses untuk membuka halaman ini.',
 }) {
-    const navigate = useNavigate();
+    const requestLogout = useLogoutConfirmation();
     const user = getStoredUser();
     const canRedirectHome = user && isRecognizedRole(user);
     const safeHome = canRedirectHome ? resolvePostLoginPath(user) : '/login';
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     return (

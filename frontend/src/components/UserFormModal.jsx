@@ -10,6 +10,7 @@ import {
     UserPlus,
     X,
 } from 'lucide-react';
+import { useToast } from '../context/toastContext';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -89,6 +90,7 @@ export default function UserFormModal({
     onClose,
     onSubmit,
 }) {
+    const { showWarning } = useToast();
     const [form, setForm] = useState(() => ({
         nama: initialForm?.nama || '',
         email: initialForm?.email || '',
@@ -149,7 +151,12 @@ export default function UserFormModal({
     const handleSubmit = (e) => {
         e.preventDefault();
         setSubmitted(true);
-        if (!isFormValid || saving) return;
+        if (!isFormValid || saving) {
+            if (!isFormValid) {
+                showWarning('Mohon periksa dan lengkapi semua field yang wajib diisi.');
+            }
+            return;
+        }
 
         onSubmit?.({
             nama: form.nama.trim(),

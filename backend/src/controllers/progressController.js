@@ -375,6 +375,16 @@ const createProgress = async (req, res) => {
     }
 };
 
+function normalizeDateOnly(value, fallback = null) {
+    if (!value) return fallback;
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        return value.toISOString().slice(0, 10);
+    }
+    const str = String(value).trim();
+    if (!str) return fallback;
+    return str.slice(0, 10);
+}
+
 // PUT /progress/:id
 const updateProgress = async (req, res) => {
     const { id } = req.params;
@@ -390,6 +400,11 @@ const updateProgress = async (req, res) => {
 
         const existing = existingRows[0];
         const proyekId = req.body?.proyek_id ? Number(req.body.proyek_id) : existing.proyek_id;
+        if (Number(proyekId) !== Number(existing.proyek_id)) {
+            return res.status(403).json({
+                message: 'Tidak diperbolehkan memindahkan laporan ke proyek lain.',
+            });
+        }
         const bangunanId =
             req.body?.bangunan_id !== undefined
                 ? req.body.bangunan_id === null || String(req.body.bangunan_id).trim() === ''
@@ -416,13 +431,17 @@ const updateProgress = async (req, res) => {
 
         const tanggalLaporan =
             req.body?.tanggal_laporan !== undefined && String(req.body.tanggal_laporan).trim() !== ''
-                ? String(req.body.tanggal_laporan).trim()
-                : existing.tanggal_laporan;
+                ? normalizeDateOnly(req.body.tanggal_laporan, normalizeDateOnly(existing.tanggal_laporan))
+                : normalizeDateOnly(existing.tanggal_laporan, new Date().toISOString().split('T')[0]);
 
-        const bobotRealisasi =
+        const bobotRaw =
             req.body?.bobot_realisasi !== undefined
-                ? Math.min(Math.max(Number(req.body.bobot_realisasi) || 0, 0), 100)
-                : existing.bobot_realisasi;
+                ? Number(req.body.bobot_realisasi)
+                : Number(existing.bobot_realisasi);
+        if (req.body?.bobot_realisasi !== undefined && (!Number.isFinite(bobotRaw) || bobotRaw < 0 || bobotRaw > 100)) {
+            return res.status(400).json({ message: 'Bobot realisasi harus berada antara 0 sampai 100%.' });
+        }
+        const bobotRealisasi = Math.min(Math.max(Number(bobotRaw) || 0, 0), 100);
 
         const rawCatatan =
             req.body?.catatan !== undefined ? req.body.catatan : req.body?.kendala;

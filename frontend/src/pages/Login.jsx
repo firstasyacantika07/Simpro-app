@@ -5,6 +5,7 @@ import AuthLayout, {
     AUTH_BUTTON_PRIMARY_CLASS,
     AUTH_INPUT_CLASS,
 } from '../components/AuthLayout';
+import { useToast } from '../context/toastContext';
 import apiClient, {
     getAccessToken,
     getStoredUser,
@@ -18,6 +19,7 @@ const REMEMBER_IDENTIFIER_KEY = 'simpro_remember_identifier';
 export default function Login() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
+    const { showSuccess, showWarning, showError, notifyApiError } = useToast();
 
     const inviteToken = String(
         searchParams.get('invite_token') || searchParams.get('token') || ''
@@ -102,7 +104,9 @@ export default function Login() {
 
         const cleanIdentifier = identifier.trim();
         if (!cleanIdentifier || !password) {
-            setError('Nama/email dan password wajib diisi.');
+            const msg = 'Nama/email dan password wajib diisi.';
+            setError(msg);
+            showWarning(msg);
             return;
         }
 
@@ -130,22 +134,27 @@ export default function Login() {
             const user = res.data?.user;
 
             if (!accessToken || !user) {
-                setError('Respons login tidak lengkap dari server.');
+                const msg = 'Respons login tidak lengkap dari server.';
+                setError(msg);
+                showError(msg);
                 return;
             }
 
             setAuthSession({ accessToken, user });
+            showSuccess(`Selamat datang, ${user.nama || 'Pengguna'}.`);
             navigate(resolvePostLoginPath(user), { replace: true });
         } catch (err) {
             if (!err?.response) {
-                setError(
-                    'Server backend tidak memberikan respons. Pastikan layanan backend aktif dan periksa koneksi Anda.'
-                );
+                const msg =
+                    'Server backend tidak memberikan respons. Pastikan layanan backend aktif dan periksa koneksi Anda.';
+                setError(msg);
+                showError(msg);
             } else {
-                setError(
+                const msg =
                     err.response?.data?.message ||
-                        'Login gagal. Periksa kembali kredensial Anda.'
-                );
+                    'Login gagal. Periksa kembali kredensial Anda.';
+                setError(msg);
+                notifyApiError(err, msg);
             }
         } finally {
             setLoading(false);
@@ -164,7 +173,9 @@ export default function Login() {
                 newPassword,
             });
 
-            setResetMsg(res.data?.message || 'Password berhasil diperbarui.');
+            const msg = res.data?.message || 'Password berhasil diperbarui.';
+            setResetMsg(msg);
+            showSuccess(msg);
 
             setTimeout(() => {
                 setShowForgot(false);
@@ -174,9 +185,9 @@ export default function Login() {
                 setNewPassword('');
             }, 1800);
         } catch (err) {
-            setResetError(
-                err.response?.data?.message || 'Gagal mereset password.'
-            );
+            const msg = err.response?.data?.message || 'Gagal mereset password.';
+            setResetError(msg);
+            notifyApiError(err, msg);
         } finally {
             setResetLoading(false);
         }

@@ -65,67 +65,7 @@ const createMos = async (req, res) => {
     }
 };
 
-// PUT /mos/:id
-const updateMos = async (req, res) => {
-    const { id } = req.params;
-    const {
-        proyek_id,
-        kode_material,
-        nama_material,
-        satuan,
-        jumlah_masuk,
-        jumlah_terpakai,
-        tanggal_update,
-    } = req.body;
-
-    try {
-        const [result] = await db.query(
-            `UPDATE mos
-             SET proyek_id = ?,
-                 kode_material = ?,
-                 nama_material = ?,
-                 satuan = ?,
-                 jumlah_masuk = ?,
-                 jumlah_terpakai = ?,
-                 tanggal_update = ?
-             WHERE id = ?`,
-            [
-                Number(proyek_id),
-                String(kode_material).trim(),
-                String(nama_material).trim(),
-                String(satuan || 'Unit').trim(),
-                Number(jumlah_masuk) || 0,
-                Number(jumlah_terpakai) || 0,
-                tanggal_update || new Date().toISOString().split('T')[0],
-                id,
-            ]
-        );
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: 'Data MOS tidak ditemukan.' });
-        }
-        res.json({ message: 'Data MOS berhasil diperbarui.' });
-    } catch (error) {
-        res.status(500).json({ message: 'Gagal memperbarui data MOS', error: error.message });
-    }
-};
-
-// DELETE /mos/:id
-const deleteMos = async (req, res) => {
-    const { id } = req.params;
-    try {
-        const [result] = await db.query('DELETE FROM mos WHERE id = ?', [id]);
-        if (result.affectedRows === 0) {
-            return res.status(404).json({ message: 'Data MOS tidak ditemukan.' });
-        }
-        res.json({ message: 'Data MOS berhasil dihapus.' });
-    } catch (error) {
-        res.status(500).json({ message: 'Gagal menghapus data MOS', error: error.message });
-    }
-};
-
 module.exports = {
     getAllMos,
     createMos,
-    updateMos,
-    deleteMos,
 };

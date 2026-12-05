@@ -41,6 +41,9 @@ export function setAuthSession({ accessToken, token, user }) {
     }
     if (user) {
         localStorage.setItem(USER_KEY, JSON.stringify(user));
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('simpro:user-updated', { detail: user }));
+        }
     }
 }
 

@@ -130,7 +130,6 @@ export function getSuperAdminNavGroups(pendingCount = 0) {
                     icon: 'MailCheck',
                     badge: pendingCount > 0 ? pendingCount : null,
                 },
-                { id: 'portal-link', to: '/portal', label: 'Portal Proyek', icon: 'Building2' },
             ],
         },
         {
@@ -168,12 +167,6 @@ export function getGlobalPortalNavGroups({
             to: '/super-admin/dashboard',
             label: 'Dashboard Super Admin',
             icon: 'ShieldCheck',
-        });
-        globalItems.push({
-            id: 'portal',
-            to: '/portal',
-            label: 'Portal Proyek',
-            icon: 'LayoutDashboard',
         });
     } else {
         if (posisi) {

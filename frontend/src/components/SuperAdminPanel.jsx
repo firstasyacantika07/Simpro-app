@@ -1,5 +1,4 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
     Edit3,
     Menu,
@@ -22,6 +21,7 @@ import {
     AlertTriangle,
     ChevronLeft,
     ChevronRight,
+    UserPen,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -40,7 +40,10 @@ import {
 } from 'recharts';
 import AppSidebar from './AppSidebar';
 import UserFormModal from './UserFormModal';
-import apiClient, { logoutRequest } from '../api/axiosClient';
+import { useLogoutConfirmation } from '../context/logoutConfirmContext';
+import { useProfileModal } from '../context/profileModalContext';
+import { useToast } from '../context/toastContext';
+import apiClient from '../api/axiosClient';
 import {
     formatDateId,
     formatDateTimeId,
@@ -71,7 +74,9 @@ const TAB_LABELS = {
 };
 
 export default function SuperAdminPanel({ currentUser }) {
-    const navigate = useNavigate();
+    const requestLogout = useLogoutConfirmation();
+    const { openProfileModal } = useProfileModal();
+    const { showSuccess, showWarning, notifyApiError } = useToast();
     const [activeTab, setActiveTab] = useState('overview');
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -187,14 +192,16 @@ export default function SuperAdminPanel({ currentUser }) {
                 setUserPagination(usrRes.data.pagination);
             }
         } catch (err) {
+            const msg = err?.response?.data?.message || 'Gagal memuat daftar pengguna.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memuat daftar pengguna.',
+                text: msg,
             });
+            notifyApiError(err, msg);
         } finally {
             setUsersLoading(false);
         }
-    }, [userSearch, userRoleFilter, userPosisiFilter, userStatusFilter, userPage, userLimit]);
+    }, [userSearch, userRoleFilter, userPosisiFilter, userStatusFilter, userPage, userLimit, notifyApiError]);
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -234,14 +241,16 @@ export default function SuperAdminPanel({ currentUser }) {
             setContentDrafts(drafts);
             await loadUsers();
         } catch (err) {
+            const msg = err?.response?.data?.message || 'Gagal memuat data SuperAdmin.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memuat data SuperAdmin.',
+                text: msg,
             });
+            notifyApiError(err, msg);
         } finally {
             setLoading(false);
         }
-    }, [loadUsers]);
+    }, [loadUsers, notifyApiError]);
 
     useEffect(() => {
         loadData();
@@ -254,9 +263,8 @@ export default function SuperAdminPanel({ currentUser }) {
         return () => clearTimeout(timer);
     }, [loadUsers]);
 
-    const handleLogout = async () => {
-        await logoutRequest();
-        navigate('/login', { replace: true });
+    const handleLogout = () => {
+        requestLogout();
     };
 
     const filteredInvitations = useMemo(() => {
@@ -340,16 +348,19 @@ export default function SuperAdminPanel({ currentUser }) {
             }
 
             setUserModalOpen(false);
+            const okMsg = res.data?.message || 'Data pengguna berhasil disimpan.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Data pengguna berhasil disimpan.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
             const msg = err?.response?.data?.message || 'Gagal menyimpan data pengguna.';
             const field = err?.response?.data?.field || null;
             setUserModalError(msg);
             setUserModalFieldError(field ? { field, message: msg } : null);
+            notifyApiError(err, msg);
         } finally {
             setUserSaving(false);
         }
@@ -381,16 +392,20 @@ export default function SuperAdminPanel({ currentUser }) {
             const res = await apiClient.delete(`/api/superadmin/users/${deleteUserTarget.id}`);
             setDeleteUserTarget(null);
             setDeleteUserRelations(null);
+            const okMsg = res.data?.message || 'Akun pengguna berhasil diproses.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Akun pengguna berhasil diproses.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menghapus akun pengguna.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menghapus akun pengguna.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
             setDeleteUserTarget(null);
         } finally {
             setDeletingUser(false);
@@ -413,16 +428,20 @@ export default function SuperAdminPanel({ currentUser }) {
                 decision: 'cancel',
                 rejection_reason: 'Dibatalkan oleh SuperAdmin',
             });
+            const okMsg = res.data?.message || 'Undangan berhasil dibatalkan.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Undangan berhasil dibatalkan.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal membatalkan undangan.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -439,16 +458,20 @@ export default function SuperAdminPanel({ currentUser }) {
             const detailText = updated
                 ? ` (${updated.role}${updated.role === 'user' ? ` · ${updated.posisi_label || updated.posisi || 'Belum Ditentukan'}` : ''})`
                 : '';
+            const okMsg = `${res.data?.message || 'Role dan posisi pengguna berhasil diperbarui.'}${detailText}`;
             setFeedback({
                 type: 'success',
-                text: `${res.data?.message || 'Role dan posisi pengguna berhasil diperbarui.'}${detailText}`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memperbarui role pengguna.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memperbarui role pengguna.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -469,7 +492,10 @@ export default function SuperAdminPanel({ currentUser }) {
 
     const handleCreateRole = async (e) => {
         e.preventDefault();
-        if (!newRoleName.trim()) return;
+        if (!newRoleName.trim()) {
+            showWarning('Nama role wajib diisi.');
+            return;
+        }
         setFeedback({ type: '', text: '' });
         try {
             const res = await apiClient.post('/api/superadmin/roles', {
@@ -481,16 +507,20 @@ export default function SuperAdminPanel({ currentUser }) {
             setNewRoleDesc('');
             setNewRolePerms({});
             setShowNewRolePerms(false);
+            const okMsg = res.data?.message || 'Role baru berhasil ditambahkan.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Role baru berhasil ditambahkan.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menambah role.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menambah role.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -517,7 +547,10 @@ export default function SuperAdminPanel({ currentUser }) {
     };
 
     const handleSaveRole = async (roleId) => {
-        if (!editRoleForm.role_name.trim()) return;
+        if (!editRoleForm.role_name.trim()) {
+            showWarning('Nama role tidak boleh kosong.');
+            return;
+        }
         setFeedback({ type: '', text: '' });
         try {
             const res = await apiClient.put(`/api/superadmin/roles/${roleId}`, {
@@ -527,16 +560,20 @@ export default function SuperAdminPanel({ currentUser }) {
                 permissions: editRoleForm.permissions,
             });
             cancelEditRole();
+            const okMsg = res.data?.message || 'Role berhasil diperbarui.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Role berhasil diperbarui.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memperbarui role.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memperbarui role.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -546,16 +583,20 @@ export default function SuperAdminPanel({ currentUser }) {
         try {
             const res = await apiClient.delete(`/api/superadmin/roles/${roleId}`);
             if (editingRoleId === roleId) cancelEditRole();
+            const okMsg = res.data?.message || `Role "${roleName}" berhasil dihapus.`;
             setFeedback({
                 type: 'success',
-                text: res.data?.message || `Role "${roleName}" berhasil dihapus.`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menghapus role.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menghapus role.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         }
     };
 
@@ -584,15 +625,19 @@ export default function SuperAdminPanel({ currentUser }) {
                 `/api/superadmin/permissions/${encodeURIComponent(roleName)}`,
                 { permissions }
             );
+            const okMsg = res.data?.message || `Permission ${roleName} tersimpan.`;
             setFeedback({
                 type: 'success',
-                text: res.data?.message || `Permission ${roleName} tersimpan.`,
+                text: okMsg,
             });
+            showSuccess(okMsg);
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal menyimpan permission.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal menyimpan permission.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSavingPermRole('');
         }
@@ -600,7 +645,10 @@ export default function SuperAdminPanel({ currentUser }) {
 
     const handleSaveWebsiteContent = async (contentKey) => {
         const draft = contentDrafts[contentKey];
-        if (!draft?.title?.trim()) return;
+        if (!draft?.title?.trim()) {
+            showWarning('Judul konten website wajib diisi.');
+            return;
+        }
 
         setSavingContentKey(contentKey);
         setFeedback({ type: '', text: '' });
@@ -609,16 +657,20 @@ export default function SuperAdminPanel({ currentUser }) {
                 `/api/superadmin/content/${encodeURIComponent(contentKey)}`,
                 draft
             );
+            const okMsg = res.data?.message || 'Konten website berhasil diperbarui.';
             setFeedback({
                 type: 'success',
-                text: res.data?.message || 'Konten website berhasil diperbarui.',
+                text: okMsg,
             });
+            showSuccess(okMsg);
             await loadData();
         } catch (err) {
+            const errMsg = err?.response?.data?.message || 'Gagal memperbarui konten website.';
             setFeedback({
                 type: 'error',
-                text: err?.response?.data?.message || 'Gagal memperbarui konten website.',
+                text: errMsg,
             });
+            notifyApiError(err, errMsg);
         } finally {
             setSavingContentKey('');
         }
@@ -671,27 +723,26 @@ export default function SuperAdminPanel({ currentUser }) {
                         </div>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={loadData}
-                        disabled={loading}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer shrink-0"
-                    >
-                        <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                        <span>Muat Ulang</span>
-                    </button>
-                </div>
-
-                {feedback.text && (
-                    <div
-                        className={`px-4 py-3 rounded-xl text-xs border ${feedback.type === 'error'
-                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            }`}
-                    >
-                        {feedback.text}
+                    <div className="flex items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            onClick={openProfileModal}
+                            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
+                        >
+                            <UserPen className="w-3.5 h-3.5 text-blue-400" />
+                            <span>Profil Saya</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={loadData}
+                            disabled={loading}
+                            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer shrink-0"
+                        >
+                            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                            <span>Muat Ulang</span>
+                        </button>
                     </div>
-                )}
+                </div>
 
                 {/* KPI Strip */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
