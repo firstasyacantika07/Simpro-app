@@ -18,6 +18,10 @@ frontend/dist/
 # Logs
 *.log
 
+# Uploaded media storage
+uploads/
+backend/uploads/
+
 # System
 .DS_Store
 Thumbs.db

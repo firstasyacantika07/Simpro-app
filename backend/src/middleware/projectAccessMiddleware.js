@@ -21,7 +21,7 @@ function resolveProjectId(req) {
 
 async function resolveProjectIdFromEntity(entityTable, recordId) {
     if (!entityTable || !recordId) return null;
-    const allowedTables = new Set(['mos', 'progress_harian']);
+    const allowedTables = new Set(['mos', 'progress_harian', 'progress_images']);
     if (!allowedTables.has(entityTable)) return null;
 
     const [rows] = await db.query(
@@ -39,6 +39,7 @@ function requireProjectAccess(optionsOrRoles = []) {
     const allowedProjectRoles = Array.isArray(opts.allowedRoles) ? opts.allowedRoles : [];
     const permissionKey = opts.permissionKey || null;
     const entityTable = opts.entityTable || null;
+    const entityParam = opts.entityParam || 'id';
     const optionalProject = Boolean(opts.optionalProject);
 
     return async (req, res, next) => {
@@ -68,8 +69,8 @@ function requireProjectAccess(optionsOrRoles = []) {
         try {
             let projectId = null;
 
-            if (entityTable && req.params?.id) {
-                projectId = await resolveProjectIdFromEntity(entityTable, req.params.id);
+            if (entityTable && req.params?.[entityParam]) {
+                projectId = await resolveProjectIdFromEntity(entityTable, req.params[entityParam]);
                 if (!projectId) {
                     return res.status(404).json({ message: 'Data tidak ditemukan pada proyek mana pun.' });
                 }

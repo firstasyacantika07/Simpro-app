@@ -1,5 +1,105 @@
+const fs = require('fs/promises');
 const db = require('../config/db');
 const { isSuperAdminRole } = require('../middleware/authMiddleware');
+const {
+    MAX_FILES_PER_REQUEST,
+    resolveSafeUploadPath,
+    processAndSaveReportImage,
+    deleteStoredImageFiles,
+} = require('../services/imageOptimizationService');
+
+function mapProgressImageRow(img) {
+    return {
+        id: img.id,
+        progress_id: img.progress_id,
+        proyek_id: img.proyek_id,
+        original_name: img.original_name,
+        mime_type: img.mime_type,
+        original_size: Number(img.original_size || 0),
+        file_size: Number(img.file_size || 0),
+        thumb_size: Number(img.thumb_size || 0),
+        width: img.width ? Number(img.width) : null,
+        height: img.height ? Number(img.height) : null,
+        thumb_url: `/api/progress/images/${img.id}/file?variant=thumb`,
+        full_url: `/api/progress/images/${img.id}/file?variant=full`,
+        created_at: img.created_at,
+    };
+}
+
+async function attachProgressImages(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+        return Array.isArray(rows) ? rows : [];
+    }
+
+    const ids = [...new Set(rows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length === 0) {
+        return rows.map((r) => ({ ...r, images: [] }));
+    }
+
+    try {
+        const placeholders = ids.map(() => '?').join(',');
+        const [imageRows] = await db.query(
+            `SELECT id, progress_id, proyek_id, original_name, mime_type,
+                    original_size, file_size, thumb_size, width, height, created_at
+             FROM progress_images
+             WHERE progress_id IN (${placeholders})
+             ORDER BY id ASC`,
+            ids
+        );
+
+        const byProgressId = new Map();
+        for (const img of imageRows) {
+            const mapped = mapProgressImageRow(img);
+            const list = byProgressId.get(img.progress_id) || [];
+            list.push(mapped);
+            byProgressId.set(img.progress_id, list);
+        }
+
+        return rows.map((row) => ({
+            ...row,
+            images: byProgressId.get(row.id) || [],
+        }));
+    } catch (err) {
+        if (err?.code === 'ER_NO_SUCH_TABLE') {
+            return rows.map((row) => ({ ...row, images: [] }));
+        }
+        throw err;
+    }
+}
+
+async function syncProgressDokumentasiMarker(progressId) {
+    try {
+        const [progRows] = await db.query(
+            'SELECT id, dokumentasi FROM progress_harian WHERE id = ? LIMIT 1',
+            [progressId]
+        );
+        if (progRows.length === 0) return;
+
+        const currentDok = String(progRows[0].dokumentasi || '').trim();
+        const [imgRows] = await db.query(
+            'SELECT id FROM progress_images WHERE progress_id = ? ORDER BY id ASC LIMIT 1',
+            [progressId]
+        );
+
+        if (imgRows.length > 0) {
+            if (!currentDok || currentDok.startsWith('/api/progress/images/')) {
+                await db.query(
+                    'UPDATE progress_harian SET dokumentasi = ? WHERE id = ?',
+                    [`/api/progress/images/${imgRows[0].id}/file?variant=thumb`, progressId]
+                );
+            }
+        } else if (currentDok.startsWith('/api/progress/images/')) {
+            await db.query(
+                'UPDATE progress_harian SET dokumentasi = NULL WHERE id = ?',
+                [progressId]
+            );
+        }
+    } catch (err) {
+        if (err?.code !== 'ER_NO_SUCH_TABLE') {
+            console.warn('[SYNC PROGRESS IMAGE MARKER WARN]:', err.message);
+        }
+    }
+}
 
 async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
     if (!proyekId) return;
@@ -170,7 +270,8 @@ const getAllProgress = async (req, res) => {
             params
         );
 
-        res.json(rows);
+        const enrichedRows = await attachProgressImages(rows);
+        res.json(enrichedRows);
     } catch (error) {
         res.status(500).json({
             message: 'Gagal memuat laporan progress harian',
@@ -597,7 +698,23 @@ const deleteProgress = async (req, res) => {
 
         const { proyek_id: proyekId, bangunan_id: bangunanId } = existingRows[0];
 
+        let linkedImages = [];
+        try {
+            const [imgRows] = await db.query(
+                'SELECT id, file_path, thumb_path FROM progress_images WHERE progress_id = ?',
+                [id]
+            );
+            linkedImages = imgRows;
+        } catch (imgErr) {
+            if (imgErr?.code !== 'ER_NO_SUCH_TABLE') throw imgErr;
+        }
+
         await db.query('DELETE FROM progress_harian WHERE id = ?', [id]);
+        await Promise.allSettled(
+            linkedImages.map((img) =>
+                deleteStoredImageFiles({ filePath: img.file_path, thumbPath: img.thumb_path })
+            )
+        );
         await syncBuildingAndProjectProgress(proyekId, bangunanId);
 
         res.json({ message: 'Laporan progress harian berhasil dihapus.' });
@@ -609,10 +726,239 @@ const deleteProgress = async (req, res) => {
     }
 };
 
+// POST /progress/:id/images
+const uploadProgressImages = async (req, res) => {
+    const progressId = Number(req.params.id);
+    if (!Number.isInteger(progressId) || progressId <= 0) {
+        return res.status(400).json({ message: 'ID laporan progress tidak valid.' });
+    }
+
+    const files = Array.isArray(req.files) ? req.files : [];
+    if (files.length === 0) {
+        return res.status(400).json({ message: 'Pilih minimal satu gambar untuk diunggah.' });
+    }
+
+    try {
+        const [progRows] = await db.query(
+            'SELECT id, proyek_id FROM progress_harian WHERE id = ? LIMIT 1',
+            [progressId]
+        );
+        if (progRows.length === 0) {
+            return res.status(404).json({ message: 'Laporan progress tidak ditemukan.' });
+        }
+
+        const proyekId = Number(progRows[0].proyek_id);
+
+        const [[countRow]] = await db.query(
+            'SELECT COUNT(*) AS cnt FROM progress_images WHERE progress_id = ?',
+            [progressId]
+        );
+        const existingCount = Number(countRow?.cnt || 0);
+        if (existingCount + files.length > MAX_FILES_PER_REQUEST) {
+            return res.status(400).json({
+                message: `Maksimal ${MAX_FILES_PER_REQUEST} foto per laporan. Saat ini sudah ada ${existingCount} foto tersimpan.`,
+            });
+        }
+
+        const uploaded = [];
+        const failed = [];
+
+        for (const file of files) {
+            try {
+                const processed = await processAndSaveReportImage(file, { projectId: proyekId });
+                try {
+                    const [insertRes] = await db.query(
+                        `INSERT INTO progress_images (
+                            progress_id, proyek_id, original_name, mime_type,
+                            original_size, file_size, thumb_size, width, height,
+                            file_path, thumb_path, created_by
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [
+                            progressId,
+                            proyekId,
+                            processed.originalName,
+                            processed.mimeType,
+                            processed.originalSize,
+                            processed.fileSize,
+                            processed.thumbSize,
+                            processed.width,
+                            processed.height,
+                            processed.filePath,
+                            processed.thumbPath,
+                            req.user?.id || null,
+                        ]
+                    );
+
+                    uploaded.push(
+                        mapProgressImageRow({
+                            id: insertRes.insertId,
+                            progress_id: progressId,
+                            proyek_id: proyekId,
+                            original_name: processed.originalName,
+                            mime_type: processed.mimeType,
+                            original_size: processed.originalSize,
+                            file_size: processed.fileSize,
+                            thumb_size: processed.thumbSize,
+                            width: processed.width,
+                            height: processed.height,
+                            created_at: new Date(),
+                        })
+                    );
+                } catch (dbErr) {
+                    await deleteStoredImageFiles({
+                        filePath: processed.filePath,
+                        thumbPath: processed.thumbPath,
+                    });
+                    throw dbErr;
+                }
+            } catch (fileErr) {
+                failed.push({
+                    original_name: file?.originalname || 'unknown',
+                    error: fileErr?.message || 'Gagal memproses gambar.',
+                });
+            }
+        }
+
+        if (uploaded.length === 0) {
+            return res.status(400).json({
+                message: failed[0]?.error || 'Semua gambar gagal diproses.',
+                uploaded: [],
+                failed,
+            });
+        }
+
+        await syncProgressDokumentasiMarker(progressId);
+
+        const [allRows] = await db.query(
+            `SELECT id, progress_id, proyek_id, original_name, mime_type,
+                    original_size, file_size, thumb_size, width, height, created_at
+             FROM progress_images
+             WHERE progress_id = ?
+             ORDER BY id ASC`,
+            [progressId]
+        );
+        const images = allRows.map(mapProgressImageRow);
+
+        const statusCode = failed.length > 0 ? 207 : 201;
+        return res.status(statusCode).json({
+            message:
+                failed.length > 0
+                    ? `${uploaded.length} gambar berhasil dikonversi ke WebP, ${failed.length} gagal.`
+                    : `${uploaded.length} gambar berhasil dikonversi ke WebP dan disimpan.`,
+            uploaded,
+            failed,
+            images,
+        });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal mengunggah gambar dokumentasi laporan.',
+            error: error.message,
+        });
+    }
+};
+
+// GET /progress/images/:imageId/file?variant=thumb|full
+const getProgressImageFile = async (req, res) => {
+    const imageId = Number(req.params.imageId);
+    if (!Number.isInteger(imageId) || imageId <= 0) {
+        return res.status(400).json({ message: 'ID gambar tidak valid.' });
+    }
+
+    const variant =
+        String(req.query?.variant || 'full').toLowerCase().trim() === 'thumb'
+            ? 'thumb'
+            : 'full';
+
+    try {
+        const [rows] = await db.query(
+            `SELECT id, progress_id, proyek_id, mime_type, file_path, thumb_path
+             FROM progress_images
+             WHERE id = ?
+             LIMIT 1`,
+            [imageId]
+        );
+        if (rows.length === 0) {
+            return res.status(404).json({ message: 'File gambar tidak ditemukan.' });
+        }
+
+        const image = rows[0];
+        const relPath = variant === 'thumb' ? image.thumb_path : image.file_path;
+        const absPath = resolveSafeUploadPath(relPath);
+        if (!absPath) {
+            return res.status(400).json({ message: 'Path file gambar tidak valid.' });
+        }
+
+        try {
+            const stat = await fs.stat(absPath);
+            if (!stat.isFile()) {
+                return res.status(404).json({ message: 'Berkas gambar tidak ditemukan di penyimpanan.' });
+            }
+        } catch (_) {
+            return res.status(404).json({ message: 'Berkas gambar tidak ditemukan di penyimpanan.' });
+        }
+
+        res.setHeader('Content-Type', image.mime_type || 'image/webp');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader(
+            'Content-Disposition',
+            `inline; filename="progress-${image.progress_id}-${image.id}-${variant}.webp"`
+        );
+
+        return res.sendFile(absPath);
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal mengambil gambar dokumentasi.',
+            error: error.message,
+        });
+    }
+};
+
+// DELETE /progress/images/:imageId
+const deleteProgressImage = async (req, res) => {
+    const imageId = Number(req.params.imageId);
+    if (!Number.isInteger(imageId) || imageId <= 0) {
+        return res.status(400).json({ message: 'ID gambar tidak valid.' });
+    }
+
+    try {
+        const [rows] = await db.query(
+            'SELECT id, progress_id, file_path, thumb_path FROM progress_images WHERE id = ? LIMIT 1',
+            [imageId]
+        );
+        if (rows.length === 0) {
+            return res.status(404).json({ message: 'Gambar dokumentasi tidak ditemukan.' });
+        }
+
+        const image = rows[0];
+        await db.query('DELETE FROM progress_images WHERE id = ?', [imageId]);
+        await deleteStoredImageFiles({
+            filePath: image.file_path,
+            thumbPath: image.thumb_path,
+        });
+        await syncProgressDokumentasiMarker(image.progress_id);
+
+        return res.json({
+            message: 'Gambar dokumentasi berhasil dihapus.',
+            id: image.id,
+            progress_id: image.progress_id,
+        });
+    } catch (error) {
+        return res.status(500).json({
+            message: 'Gagal menghapus gambar dokumentasi.',
+            error: error.message,
+        });
+    }
+};
+
 module.exports = {
     getAllProgress,
     getProgressRevisions,
     createProgress,
     updateProgress,
     deleteProgress,
+    uploadProgressImages,
+    getProgressImageFile,
+    deleteProgressImage,
+    attachProgressImages,
 };

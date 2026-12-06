@@ -15,6 +15,7 @@ const {
     resendInvitationByPm,
     logActivity,
 } = require('../services/invitationService');
+const { attachProgressImages } = require('./progressController');
 
 const isProjectManager = (posisi = '') => {
     return normalizePosisi(posisi) === 'project_manager';
@@ -259,7 +260,8 @@ async function getBangunanByProject(req, res) {
        ORDER BY pb.id ASC`,
             [id]
         );
-        return res.json(rows);
+        const enrichedRows = await attachProgressImages(rows);
+        return res.json(enrichedRows);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal memuat daftar bangunan',
@@ -389,7 +391,8 @@ async function getProgressHarianByProject(req, res) {
        ORDER BY ph.tanggal_laporan DESC, ph.id DESC`,
             params
         );
-        return res.json(rows);
+        const enrichedRows = await attachProgressImages(rows);
+        return res.json(enrichedRows);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal memuat progress harian',
@@ -412,7 +415,8 @@ async function getProjectMembers(req, res) {
        ORDER BY pm.created_at DESC`,
             [id]
         );
-        return res.json(rows);
+        const enrichedRows = await attachProgressImages(rows);
+        return res.json(enrichedRows);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal memuat anggota proyek',

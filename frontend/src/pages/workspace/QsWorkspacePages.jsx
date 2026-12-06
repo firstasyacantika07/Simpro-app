@@ -32,6 +32,13 @@ import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import {
+    MultiImageUploadPicker,
+    ProtectedReportImage,
+    ReportImageLightbox,
+    uploadReportImagesSequentially,
+    revokeQueuedPreviews,
+} from '../../components/ReportImageGallery';
 import { useToast } from '../../context/toastContext';
 
 function createRepeaterRow(buildings = []) {
@@ -78,9 +85,17 @@ export default function QsWorkspacePages({
 
     // Filter riwayat & modal detail + revisi
     const [statusFilter, setStatusFilter] = useState('ALL');
+    const [historyPage, setHistoryPage] = useState(1);
     const [detailReport, setDetailReport] = useState(null);
     const [revisions, setRevisions] = useState([]);
     const [loadingRevisions, setLoadingRevisions] = useState(false);
+
+    // Multi-upload WebP & lightbox state
+    const [uploadQueue, setUploadQueue] = useState([]);
+    const [revisionUploadQueue, setRevisionUploadQueue] = useState([]);
+    const [revisionExistingImages, setRevisionExistingImages] = useState([]);
+    const [deletingImageId, setDeletingImageId] = useState(null);
+    const [lightboxImage, setLightboxImage] = useState(null);
 
     // Modal Revisi Laporan (bekerja langsung di section history, overview, maupun input)
     const [revisingReport, setRevisingReport] = useState(null);
@@ -232,6 +247,18 @@ export default function QsWorkspacePages({
         return reports.filter((r) => (r.status || 'submitted') === statusFilter);
     }, [reports, statusFilter]);
 
+    const REPORT_PAGE_SIZE = 10;
+    const totalHistoryPages = Math.max(1, Math.ceil(filteredReports.length / REPORT_PAGE_SIZE));
+    const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+    const paginatedReports = useMemo(() => {
+        const start = (safeHistoryPage - 1) * REPORT_PAGE_SIZE;
+        return filteredReports.slice(start, start + REPORT_PAGE_SIZE);
+    }, [filteredReports, safeHistoryPage]);
+
+    useEffect(() => {
+        setHistoryPage(1);
+    }, [statusFilter, projectId]);
+
     const addRepeaterRow = () => {
         setRows((prev) => [...prev, createRepeaterRow(buildings)]);
     };
@@ -258,15 +285,17 @@ export default function QsWorkspacePages({
         );
     };
 
-    const handleFileChange = (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            setDokumentasi(String(reader.result || ''));
-        };
-        reader.readAsDataURL(file);
-    };
+    const updateMainQueueItem = useCallback((uid, patch) => {
+        setUploadQueue((prev) =>
+            prev.map((item) => (item.uid === uid ? { ...item, ...patch } : item))
+        );
+    }, []);
+
+    const updateRevisionQueueItem = useCallback((uid, patch) => {
+        setRevisionUploadQueue((prev) =>
+            prev.map((item) => (item.uid === uid ? { ...item, ...patch } : item))
+        );
+    }, []);
 
     const resetForm = () => {
         setEditingReportId(null);
@@ -274,7 +303,41 @@ export default function QsWorkspacePages({
         setTanggalLaporan(new Date().toISOString().slice(0, 10));
         setCuaca('Cerah');
         setDokumentasi('');
+        revokeQueuedPreviews(uploadQueue);
+        setUploadQueue([]);
         setRows([createRepeaterRow(buildings)]);
+    };
+
+    const handleDeleteReportImage = async (img) => {
+        if (!img?.id || deletingImageId) return;
+        setDeletingImageId(img.id);
+        try {
+            await apiClient.delete(`/api/progress/images/${img.id}`);
+            setRevisionExistingImages((prev) => prev.filter((item) => item.id !== img.id));
+            setReports((prev) =>
+                prev.map((rep) =>
+                    Number(rep.id) === Number(img.progress_id)
+                        ? {
+                              ...rep,
+                              images: (rep.images || []).filter((i) => i.id !== img.id),
+                          }
+                        : rep
+                )
+            );
+            setDetailReport((prev) =>
+                prev && Number(prev.id) === Number(img.progress_id)
+                    ? {
+                          ...prev,
+                          images: (prev.images || []).filter((i) => i.id !== img.id),
+                      }
+                    : prev
+            );
+            showSuccess('Foto dokumentasi berhasil dihapus.');
+        } catch (err) {
+            notifyApiError(err, 'Gagal menghapus foto dokumentasi.');
+        } finally {
+            setDeletingImageId(null);
+        }
     };
 
     const handleSaveProgress = async (targetStatus) => {
@@ -293,6 +356,8 @@ export default function QsWorkspacePages({
         setFeedback({ type: '', text: '' });
 
         try {
+            let targetProgressIdForImages = editingReportId || null;
+
             if (editingReportId) {
                 const first = rows[0];
                 await apiClient.put(`/api/progress/${editingReportId}`, {
@@ -313,18 +378,10 @@ export default function QsWorkspacePages({
                             ? 'Submit revisi laporan progress'
                             : 'Simpan pembaruan draft'),
                 });
-                const okMsg =
-                    targetStatus === 'draft'
-                        ? 'Draft laporan progress berhasil diperbarui.'
-                        : 'Laporan progress berhasil disubmit dan dicatat ke histori revisi.';
-                setFeedback({
-                    type: 'success',
-                    text: okMsg,
-                });
-                showSuccess(okMsg);
             } else {
+                const createdIds = [];
                 for (const r of rows) {
-                    await apiClient.post('/api/progress', {
+                    const createRes = await apiClient.post('/api/progress', {
                         proyek_id: Number(projectId),
                         bangunan_id: r.bangunan_id ? Number(r.bangunan_id) : null,
                         nama_bangunan: r.nama_bangunan || null,
@@ -337,17 +394,47 @@ export default function QsWorkspacePages({
                         dokumentasi: dokumentasi || null,
                         status: targetStatus,
                     });
+                    if (createRes?.data?.id) {
+                        createdIds.push(createRes.data.id);
+                    }
                 }
-                const okMsg =
-                    targetStatus === 'draft'
-                        ? `${rows.length} baris laporan disimpan sebagai Draft.`
-                        : `${rows.length} baris laporan progress harian berhasil disubmit.`;
-                setFeedback({
-                    type: 'success',
-                    text: okMsg,
-                });
-                showSuccess(okMsg);
+                targetProgressIdForImages = createdIds[0] || null;
             }
+
+            const pendingPhotos = uploadQueue.filter((item) => item.status !== 'success');
+            if (pendingPhotos.length > 0 && targetProgressIdForImages) {
+                const uploadResult = await uploadReportImagesSequentially(
+                    targetProgressIdForImages,
+                    uploadQueue,
+                    updateMainQueueItem
+                );
+
+                if (uploadResult.failed.length > 0) {
+                    const partialMsg = `Laporan tersimpan, namun ${uploadResult.failed.length} dari ${pendingPhotos.length} foto gagal diunggah.`;
+                    setFeedback({ type: 'error', text: partialMsg });
+                    showWarning(partialMsg);
+                    if (!editingReportId) {
+                        setEditingReportId(targetProgressIdForImages);
+                    }
+                    setUploadQueue((prev) => prev.filter((item) => item.status !== 'success'));
+                    await loadReports();
+                    if (targetStatus === 'submitted') {
+                        await refreshWorkspace();
+                    }
+                    return;
+                }
+            }
+
+            const okMsg = editingReportId
+                ? targetStatus === 'draft'
+                    ? 'Draft laporan progress berhasil diperbarui.'
+                    : 'Laporan progress berhasil disubmit dan dicatat ke histori revisi.'
+                : targetStatus === 'draft'
+                  ? `${rows.length} baris laporan disimpan sebagai Draft.`
+                  : `${rows.length} baris laporan progress harian berhasil disubmit.`;
+
+            setFeedback({ type: 'success', text: okMsg });
+            showSuccess(okMsg);
 
             resetForm();
             await loadReports();
@@ -372,6 +459,9 @@ export default function QsWorkspacePages({
             onEditReport(report);
             return;
         }
+        revokeQueuedPreviews(revisionUploadQueue);
+        setRevisionUploadQueue([]);
+        setRevisionExistingImages(Array.isArray(report.images) ? report.images : []);
         setRevisingReport(report);
         setRevisionForm({
             bangunan_id: report.bangunan_id ? String(report.bangunan_id) : '',
@@ -386,19 +476,6 @@ export default function QsWorkspacePages({
             dokumentasi: report.dokumentasi || '',
             revision_note: '',
         });
-    };
-
-    const handleRevisionFileChange = (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-            setRevisionForm((prev) => ({
-                ...prev,
-                dokumentasi: String(reader.result || ''),
-            }));
-        };
-        reader.readAsDataURL(file);
     };
 
     const handleSaveRevisionModal = async (targetStatus) => {
@@ -448,13 +525,42 @@ export default function QsWorkspacePages({
             };
 
             const res = await apiClient.put(`/api/progress/${revisingReport.id}`, payload);
+            const revisedId = revisingReport.id;
+
+            let updatedImages = revisionExistingImages;
+            const pendingRevPhotos = revisionUploadQueue.filter((item) => item.status !== 'success');
+            if (pendingRevPhotos.length > 0) {
+                const uploadResult = await uploadReportImagesSequentially(
+                    revisedId,
+                    revisionUploadQueue,
+                    updateRevisionQueueItem
+                );
+                if (Array.isArray(uploadResult.latestImages)) {
+                    updatedImages = uploadResult.latestImages;
+                    setRevisionExistingImages(uploadResult.latestImages);
+                }
+
+                if (uploadResult.failed.length > 0) {
+                    showWarning(
+                        `Revisi tersimpan, namun ${uploadResult.failed.length} foto gagal diunggah. Anda dapat mengulang unggahan yang gagal.`
+                    );
+                    setRevisionUploadQueue((prev) => prev.filter((item) => item.status !== 'success'));
+                    await loadReports();
+                    if (targetStatus === 'submitted') {
+                        await refreshWorkspace();
+                    }
+                    return;
+                }
+            }
+
             const okMsg =
                 targetStatus === 'draft'
                     ? 'Revisi laporan disimpan sebagai Draft.'
                     : 'Revisi laporan progress berhasil disimpan dan diperbarui.';
 
             showSuccess(okMsg);
-            const revisedId = revisingReport.id;
+            revokeQueuedPreviews(revisionUploadQueue);
+            setRevisionUploadQueue([]);
             setRevisingReport(null);
 
             await loadReports();
@@ -468,6 +574,7 @@ export default function QsWorkspacePages({
                         ? {
                               ...prev,
                               ...payload,
+                              images: updatedImages,
                               status: targetStatus,
                               revision_count:
                                   res.data?.revision_count ?? Number(prev.revision_count || 0) + 1,
@@ -492,8 +599,10 @@ export default function QsWorkspacePages({
 
     const handleCloseRevisionModal = useCallback(() => {
         if (savingRevision) return;
+        revokeQueuedPreviews(revisionUploadQueue);
+        setRevisionUploadQueue([]);
         setRevisingReport(null);
-    }, [savingRevision]);
+    }, [savingRevision, revisionUploadQueue]);
 
     useEffect(() => {
         if (!revisingReport && !detailReport) return undefined;
@@ -916,7 +1025,7 @@ export default function QsWorkspacePages({
                             </div>
 
                             {/* Metadata Harian */}
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div>
                                     <label className="block text-xs text-slate-400 mb-1">
                                         Tanggal Laporan *
@@ -943,17 +1052,19 @@ export default function QsWorkspacePages({
                                         <option value="Hujan">Hujan</option>
                                     </select>
                                 </div>
-                                <div>
-                                    <label className="block text-xs text-slate-400 mb-1">
-                                        Foto / Dokumentasi Lapangan
-                                    </label>
-                                    <input
-                                        type="file"
-                                        accept="image/*,.pdf"
-                                        onChange={handleFileChange}
-                                        className="w-full text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 cursor-pointer"
-                                    />
-                                </div>
+                            </div>
+
+                            {/* Multi-upload Foto Dokumentasi WebP */}
+                            <div className="bg-[#131c2e]/70 border border-slate-800 rounded-xl p-3.5 space-y-2">
+                                <label className="block text-xs font-semibold text-slate-300">
+                                    Foto / Dokumentasi Lapangan
+                                </label>
+                                <MultiImageUploadPicker
+                                    queueItems={uploadQueue}
+                                    onChangeQueue={setUploadQueue}
+                                    disabled={submitting}
+                                    onWarn={showWarning}
+                                />
                             </div>
 
                             {/* Multi-Building Repeater */}
@@ -1191,8 +1302,11 @@ export default function QsWorkspacePages({
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {filteredReports.map((r) => {
+                                {paginatedReports.map((r) => {
                                     const st = r.status || 'submitted';
+                                    const imgCount = Array.isArray(r.images) ? r.images.length : 0;
+                                    const hasLegacyImg =
+                                        r.dokumentasi && String(r.dokumentasi).startsWith('data:image');
                                     return (
                                         <tr key={r.id} className="hover:bg-slate-900/40">
                                             <td className="px-4 py-3 whitespace-nowrap">
@@ -1201,7 +1315,16 @@ export default function QsWorkspacePages({
                                             <td className="px-4 py-3 font-medium text-white">
                                                 {r.nama_bangunan || '-'}
                                             </td>
-                                            <td className="px-4 py-3">{r.uraian_pekerjaan}</td>
+                                            <td className="px-4 py-3">
+                                                <div className="space-y-1">
+                                                    <div>{r.uraian_pekerjaan}</div>
+                                                    {(imgCount > 0 || hasLegacyImg) && (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 text-[10px] font-semibold">
+                                                            {imgCount > 0 ? `${imgCount} foto WebP` : '1 foto'}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </td>
                                             <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
                                                 {Number(r.bobot_realisasi || 0)}%
                                             </td>
@@ -1254,6 +1377,34 @@ export default function QsWorkspacePages({
                             </tbody>
                         </table>
                     </div>
+
+                    {totalHistoryPages > 1 && (
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>
+                                Halaman {safeHistoryPage} dari {totalHistoryPages} ({filteredReports.length} laporan)
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    disabled={safeHistoryPage <= 1}
+                                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                                >
+                                    Sebelumnya
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={safeHistoryPage >= totalHistoryPages}
+                                    onClick={() =>
+                                        setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                                >
+                                    Berikutnya
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                 </div>
             )}
@@ -1325,17 +1476,54 @@ export default function QsWorkspacePages({
                                     </div>
                                 </div>
 
+                                {Array.isArray(detailReport.images) && detailReport.images.length > 0 && (
+                                    <div className="space-y-2">
+                                        <span className="text-xs text-slate-400">
+                                            Dokumentasi Foto ({detailReport.images.length} gambar WebP · klik untuk ukuran penuh):
+                                        </span>
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                            {detailReport.images.map((img) => (
+                                                <div
+                                                    key={img.id}
+                                                    onClick={() => setLightboxImage(img)}
+                                                    className="relative h-32 rounded-xl overflow-hidden border border-slate-800 bg-[#070c16] cursor-pointer group"
+                                                >
+                                                    <ProtectedReportImage
+                                                        srcUrl={img.thumb_url}
+                                                        alt={img.original_name || 'Dokumentasi progres'}
+                                                        className="w-full h-full object-cover"
+                                                    />
+                                                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 py-1 text-[10px] text-slate-200 truncate">
+                                                        {img.original_name}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
                                 {detailReport.dokumentasi &&
                                     String(detailReport.dokumentasi).startsWith('data:image') && (
                                         <div className="space-y-1">
                                             <span className="text-xs text-slate-400">
-                                                Dokumentasi Foto:
+                                                Dokumentasi Foto (Legacy):
                                             </span>
-                                            <img
-                                                src={detailReport.dokumentasi}
-                                                alt="Dokumentasi progres"
-                                                className="w-full max-h-60 object-contain rounded-xl border border-slate-800 bg-[#070c16]"
-                                            />
+                                            <div
+                                                onClick={() =>
+                                                    setLightboxImage({
+                                                        legacyDataUrl: detailReport.dokumentasi,
+                                                        original_name: 'Dokumentasi Legacy',
+                                                    })
+                                                }
+                                                className="cursor-pointer rounded-xl overflow-hidden border border-slate-800 bg-[#070c16]"
+                                            >
+                                                <img
+                                                    src={detailReport.dokumentasi}
+                                                    alt="Dokumentasi progres"
+                                                    loading="lazy"
+                                                    className="w-full max-h-60 object-contain"
+                                                />
+                                            </div>
                                         </div>
                                     )}
 
@@ -1591,7 +1779,7 @@ export default function QsWorkspacePages({
                                         />
                                     </div>
 
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div className="space-y-3">
                                         <div>
                                             <label className="block text-xs text-slate-400 mb-1">
                                                 Catatan / Alasan Revisi (Revision History)
@@ -1611,15 +1799,18 @@ export default function QsWorkspacePages({
                                             />
                                         </div>
                                         <div>
-                                            <label className="block text-xs text-slate-400 mb-1">
-                                                Perbarui Foto / Dokumentasi (Opsional)
+                                            <label className="block text-xs text-slate-400 mb-1.5">
+                                                Kelola Foto Dokumentasi (WebP Multi-Upload)
                                             </label>
-                                            <input
-                                                type="file"
-                                                accept="image/*,.pdf"
+                                            <MultiImageUploadPicker
+                                                queueItems={revisionUploadQueue}
+                                                onChangeQueue={setRevisionUploadQueue}
+                                                existingImages={revisionExistingImages}
+                                                onDeleteExisting={handleDeleteReportImage}
+                                                deletingExistingId={deletingImageId}
+                                                onPreviewImage={(img) => setLightboxImage(img)}
+                                                onWarn={showWarning}
                                                 disabled={savingRevision}
-                                                onChange={handleRevisionFileChange}
-                                                className="w-full text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 cursor-pointer disabled:opacity-60"
                                             />
                                         </div>
                                     </div>
@@ -1661,6 +1852,11 @@ export default function QsWorkspacePages({
                     </div>,
                     document.body
                 )}
+
+            <ReportImageLightbox
+                image={lightboxImage}
+                onClose={() => setLightboxImage(null)}
+            />
         </div>
     );
 }

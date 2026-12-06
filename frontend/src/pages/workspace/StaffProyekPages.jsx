@@ -26,6 +26,10 @@ import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import {
+    ProtectedReportImage,
+    ReportImageLightbox,
+} from '../../components/ReportImageGallery';
 import { useToast } from '../../context/toastContext';
 
 export default function StaffProyekPages({ section = 'overview' }) {
@@ -40,7 +44,9 @@ export default function StaffProyekPages({ section = 'overview' }) {
 
     // Filter dokumentasi & MOS read-only
     const [docBuildingFilter, setDocBuildingFilter] = useState('ALL');
+    const [docPage, setDocPage] = useState(1);
     const [previewDoc, setPreviewDoc] = useState(null);
+    const [lightboxImage, setLightboxImage] = useState(null);
     const [mosSearch, setMosSearch] = useState('');
 
     const loadStaffData = useCallback(async () => {
@@ -82,13 +88,29 @@ export default function StaffProyekPages({ section = 'overview' }) {
 
     const documentationItems = useMemo(() => {
         return progressList
-            .filter((item) => Boolean(item.dokumentasi))
+            .filter(
+                (item) =>
+                    (Array.isArray(item.images) && item.images.length > 0) ||
+                    Boolean(item.dokumentasi)
+            )
             .filter((item) =>
                 docBuildingFilter === 'ALL'
                     ? true
                     : String(item.bangunan_id) === String(docBuildingFilter)
             );
     }, [progressList, docBuildingFilter]);
+
+    const DOC_PAGE_SIZE = 9;
+    const totalDocPages = Math.max(1, Math.ceil(documentationItems.length / DOC_PAGE_SIZE));
+    const safeDocPage = Math.min(docPage, totalDocPages);
+    const paginatedDocItems = useMemo(() => {
+        const start = (safeDocPage - 1) * DOC_PAGE_SIZE;
+        return documentationItems.slice(start, start + DOC_PAGE_SIZE);
+    }, [documentationItems, safeDocPage]);
+
+    useEffect(() => {
+        setDocPage(1);
+    }, [docBuildingFilter, projectId]);
 
     const mosSummary = useMemo(() => {
         const map = new Map();
@@ -339,57 +361,111 @@ export default function StaffProyekPages({ section = 'overview' }) {
                             Belum ada dokumentasi foto/lampiran pada proyek ini.
                         </div>
                     ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {documentationItems.map((doc) => {
-                                const isImage = String(doc.dokumentasi).startsWith('data:image');
-                                return (
-                                    <div
-                                        key={doc.id}
-                                        className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
-                                    >
-                                        <div className="bg-[#070c16] h-44 flex items-center justify-center overflow-hidden">
-                                            {isImage ? (
-                                                <img
-                                                    src={doc.dokumentasi}
-                                                    alt={doc.uraian_pekerjaan || 'Dokumentasi'}
-                                                    className="w-full h-full object-cover"
-                                                />
-                                            ) : (
-                                                <div className="text-xs text-slate-400 px-4 text-center">
-                                                    Lampiran Dokumen Lapangan
-                                                </div>
-                                            )}
-                                        </div>
-                                        <div className="p-4 space-y-2">
-                                            <div className="flex items-center justify-between text-[11px] text-slate-400">
-                                                <span>
-                                                    {String(doc.tanggal_laporan || '').slice(0, 10)}
-                                                </span>
-                                                <span className="text-blue-400 font-semibold">
-                                                    {doc.nama_bangunan || 'Umum'}
-                                                </span>
-                                            </div>
-                                            <div className="text-xs font-semibold text-white line-clamp-2">
-                                                {doc.uraian_pekerjaan || 'Dokumentasi Proyek'}
-                                            </div>
-                                            <button
-                                                type="button"
+                        <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {paginatedDocItems.map((doc) => {
+                                    const webpImages = Array.isArray(doc.images) ? doc.images : [];
+                                    const firstWebp = webpImages[0] || null;
+                                    const isLegacyImage = String(doc.dokumentasi || '').startsWith(
+                                        'data:image'
+                                    );
+                                    return (
+                                        <div
+                                            key={doc.id}
+                                            className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
+                                        >
+                                            <div
                                                 onClick={() => setPreviewDoc(doc)}
-                                                className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300 cursor-pointer pt-1"
+                                                className="relative bg-[#070c16] h-44 flex items-center justify-center overflow-hidden cursor-pointer"
                                             >
-                                                <Eye className="w-3.5 h-3.5" />
-                                                <span>Lihat Detail</span>
-                                            </button>
+                                                {firstWebp ? (
+                                                    <ProtectedReportImage
+                                                        srcUrl={firstWebp.thumb_url}
+                                                        alt={doc.uraian_pekerjaan || 'Dokumentasi'}
+                                                        className="w-full h-full object-cover"
+                                                    />
+                                                ) : isLegacyImage ? (
+                                                    <ProtectedReportImage
+                                                        legacyDataUrl={doc.dokumentasi}
+                                                        alt={doc.uraian_pekerjaan || 'Dokumentasi'}
+                                                        className="w-full h-full object-cover"
+                                                    />
+                                                ) : (
+                                                    <div className="text-xs text-slate-400 px-4 text-center">
+                                                        Lampiran Dokumen Lapangan
+                                                    </div>
+                                                )}
+                                                {webpImages.length > 1 && (
+                                                    <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/75 border border-slate-700 text-[10px] font-semibold text-white">
+                                                        {webpImages.length} foto
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="p-4 space-y-2">
+                                                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                                                    <span>
+                                                        {String(doc.tanggal_laporan || '').slice(
+                                                            0,
+                                                            10
+                                                        )}
+                                                    </span>
+                                                    <span className="text-blue-400 font-semibold">
+                                                        {doc.nama_bangunan || 'Umum'}
+                                                    </span>
+                                                </div>
+                                                <div className="text-xs font-semibold text-white line-clamp-2">
+                                                    {doc.uraian_pekerjaan || 'Dokumentasi Proyek'}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPreviewDoc(doc)}
+                                                    className="inline-flex items-center gap-1.5 text-xs text-blue-400 hover:text-blue-300 cursor-pointer pt-1"
+                                                >
+                                                    <Eye className="w-3.5 h-3.5" />
+                                                    <span>Lihat Detail</span>
+                                                </button>
+                                            </div>
                                         </div>
+                                    );
+                                })}
+                            </div>
+
+                            {totalDocPages > 1 && (
+                                <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                                    <span>
+                                        Halaman {safeDocPage} dari {totalDocPages} (
+                                        {documentationItems.length} laporan)
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            disabled={safeDocPage <= 1}
+                                            onClick={() =>
+                                                setDocPage((p) => Math.max(1, p - 1))
+                                            }
+                                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                                        >
+                                            Sebelumnya
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={safeDocPage >= totalDocPages}
+                                            onClick={() =>
+                                                setDocPage((p) => Math.min(totalDocPages, p + 1))
+                                            }
+                                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
+                                        >
+                                            Berikutnya
+                                        </button>
                                     </div>
-                                );
-                            })}
-                        </div>
+                                </div>
+                            )}
+                        </>
                     )}
 
                     {previewDoc && (
                         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-                            <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-5 max-w-2xl w-full space-y-4">
+                            <div className="bg-[#0e1626] border border-slate-700 rounded-2xl p-5 max-w-3xl w-full max-h-[90vh] overflow-y-auto space-y-4">
                                 <div className="flex items-center justify-between">
                                     <h3 className="text-sm font-bold text-white">
                                         {previewDoc.uraian_pekerjaan || 'Detail Dokumentasi'}
@@ -402,12 +478,43 @@ export default function StaffProyekPages({ section = 'overview' }) {
                                         <X className="w-4 h-4" />
                                     </button>
                                 </div>
-                                {String(previewDoc.dokumentasi).startsWith('data:image') && (
-                                    <img
-                                        src={previewDoc.dokumentasi}
-                                        alt="Preview dokumentasi"
-                                        className="w-full max-h-96 object-contain rounded-xl bg-[#070c16]"
-                                    />
+                                {Array.isArray(previewDoc.images) &&
+                                    previewDoc.images.length > 0 && (
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                            {previewDoc.images.map((img) => (
+                                                <div
+                                                    key={img.id}
+                                                    onClick={() => setLightboxImage(img)}
+                                                    className="relative h-36 rounded-xl overflow-hidden border border-slate-800 bg-[#070c16] cursor-pointer"
+                                                >
+                                                    <ProtectedReportImage
+                                                        srcUrl={img.thumb_url}
+                                                        alt={img.original_name || 'Dokumentasi'}
+                                                        className="w-full h-full object-cover"
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                {String(previewDoc.dokumentasi || '').startsWith('data:image') && (
+                                    <div
+                                        onClick={() =>
+                                            setLightboxImage({
+                                                legacyDataUrl: previewDoc.dokumentasi,
+                                                original_name:
+                                                    previewDoc.uraian_pekerjaan ||
+                                                    'Dokumentasi Legacy',
+                                            })
+                                        }
+                                        className="cursor-pointer rounded-xl overflow-hidden bg-[#070c16]"
+                                    >
+                                        <img
+                                            src={previewDoc.dokumentasi}
+                                            alt="Preview dokumentasi"
+                                            loading="lazy"
+                                            className="w-full max-h-96 object-contain"
+                                        />
+                                    </div>
                                 )}
                                 <div className="text-xs text-slate-400 flex flex-wrap gap-4">
                                     <span>
@@ -422,6 +529,11 @@ export default function StaffProyekPages({ section = 'overview' }) {
                             </div>
                         </div>
                     )}
+
+                    <ReportImageLightbox
+                        image={lightboxImage}
+                        onClose={() => setLightboxImage(null)}
+                    />
                 </div>
             )}
 

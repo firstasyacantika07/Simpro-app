@@ -18,7 +18,12 @@ import {
     RefreshCw,
     Send,
     Ban,
+    Image as ImageIcon,
 } from 'lucide-react';
+import {
+    ProtectedReportImage,
+    ReportImageLightbox,
+} from '../../components/ReportImageGallery';
 import {
     ResponsiveContainer,
     BarChart,
@@ -93,6 +98,7 @@ export default function ProjectManagerPages({ section = 'overview' }) {
     // Filter monitoring
     const [selectedBuildingId, setSelectedBuildingId] = useState('ALL');
     const [mosSearch, setMosSearch] = useState('');
+    const [lightboxImage, setLightboxImage] = useState(null);
 
     useEffect(() => {
         if (project) {
@@ -1153,28 +1159,77 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                     <th className="px-4 py-3">Bobot</th>
                                     <th className="px-4 py-3">Cuaca</th>
                                     <th className="px-4 py-3">Pelapor</th>
+                                    <th className="px-4 py-3">Foto</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {filteredProgress.map((p) => (
-                                    <tr key={p.id}>
-                                        <td className="px-4 py-3 whitespace-nowrap">
-                                            {String(p.tanggal_laporan || '').slice(0, 10)}
-                                        </td>
-                                        <td className="px-4 py-3 font-medium text-white">
-                                            {p.nama_bangunan || '-'}
-                                        </td>
-                                        <td className="px-4 py-3">{p.uraian_pekerjaan}</td>
-                                        <td className="px-4 py-3 font-bold text-emerald-400">
-                                            {Number(p.bobot_realisasi || 0)}%
-                                        </td>
-                                        <td className="px-4 py-3">{p.cuaca || '-'}</td>
-                                        <td className="px-4 py-3">{p.dibuat_oleh || '-'}</td>
-                                    </tr>
-                                ))}
+                                {filteredProgress.map((p) => {
+                                    const firstWebp =
+                                        Array.isArray(p.images) && p.images.length > 0
+                                            ? p.images[0]
+                                            : null;
+                                    const isLegacyImg = String(p.dokumentasi || '').startsWith(
+                                        'data:image'
+                                    );
+                                    return (
+                                        <tr key={p.id}>
+                                            <td className="px-4 py-3 whitespace-nowrap">
+                                                {String(p.tanggal_laporan || '').slice(0, 10)}
+                                            </td>
+                                            <td className="px-4 py-3 font-medium text-white">
+                                                {p.nama_bangunan || '-'}
+                                            </td>
+                                            <td className="px-4 py-3">{p.uraian_pekerjaan}</td>
+                                            <td className="px-4 py-3 font-bold text-emerald-400">
+                                                {Number(p.bobot_realisasi || 0)}%
+                                            </td>
+                                            <td className="px-4 py-3">{p.cuaca || '-'}</td>
+                                            <td className="px-4 py-3">{p.dibuat_oleh || '-'}</td>
+                                            <td className="px-4 py-3">
+                                                {firstWebp ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setLightboxImage(firstWebp)}
+                                                        className="relative w-11 h-11 rounded-lg overflow-hidden border border-slate-700 cursor-pointer block"
+                                                        title="Klik untuk perbesar foto"
+                                                    >
+                                                        <ProtectedReportImage
+                                                            srcUrl={firstWebp.thumb_url}
+                                                            alt={firstWebp.original_name || 'Foto'}
+                                                            className="w-full h-full object-cover"
+                                                        />
+                                                        {p.images.length > 1 && (
+                                                            <span className="absolute bottom-0 right-0 px-1 bg-black/80 text-[9px] text-white font-bold">
+                                                                +{p.images.length - 1}
+                                                            </span>
+                                                        )}
+                                                    </button>
+                                                ) : isLegacyImg ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setLightboxImage({
+                                                                legacyDataUrl: p.dokumentasi,
+                                                                original_name:
+                                                                    p.uraian_pekerjaan ||
+                                                                    'Dokumentasi Legacy',
+                                                            })
+                                                        }
+                                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 text-[11px] cursor-pointer"
+                                                    >
+                                                        <ImageIcon className="w-3.5 h-3.5" />
+                                                        <span>Lihat</span>
+                                                    </button>
+                                                ) : (
+                                                    <span className="text-slate-600">-</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                                 {filteredProgress.length === 0 && (
                                     <tr>
-                                        <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                                        <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
                                             Belum ada laporan progress pada filter ini.
                                         </td>
                                     </tr>
@@ -1299,6 +1354,11 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                     </div>
                 </div>
             )}
+
+            <ReportImageLightbox
+                image={lightboxImage}
+                onClose={() => setLightboxImage(null)}
+            />
         </div>
     );
 }
