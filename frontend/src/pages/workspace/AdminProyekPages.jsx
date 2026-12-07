@@ -60,31 +60,43 @@ export default function AdminProyekPages({ section = 'overview' }) {
     const [pendingDeleteRow, setPendingDeleteRow] = useState(null);
     const [deleting, setDeleting] = useState(false);
 
-    const loadMosData = useCallback(async () => {
-        if (!projectId) return;
-        setLoading(true);
-        try {
-            const res = await apiClient.get(`/api/fitur/mos?proyek_id=${encodeURIComponent(projectId)}`);
-            const rows = Array.isArray(res.data) ? res.data : res.data?.data || [];
-            setMosRows(rows);
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal memuat data MOS proyek.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        } finally {
-            setLoading(false);
-        }
-    }, [projectId, notifyApiError]);
+    const loadMosData = useCallback(
+        async (signal) => {
+            if (!projectId) return;
+            setLoading(true);
+            try {
+                const res = await apiClient.get(
+                    `/api/fitur/mos?proyek_id=${encodeURIComponent(projectId)}`,
+                    signal ? { signal } : undefined
+                );
+                if (signal?.aborted) return;
+                const rows = Array.isArray(res.data) ? res.data : res.data?.data || [];
+                setMosRows(rows);
+            } catch (err) {
+                if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+                const errMsg = err?.response?.data?.message || 'Gagal memuat data MOS proyek.';
+                setFeedback({
+                    type: 'error',
+                    text: errMsg,
+                });
+                notifyApiError(err, errMsg, { replaceKey: 'admin-mos-load' });
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
+                }
+            }
+        },
+        [projectId, notifyApiError]
+    );
 
     useEffect(() => {
+        const controller = new AbortController();
         setEditingId(null);
         setPendingDeleteRow(null);
         setForm(createEmptyForm());
         setFeedback({ type: '', text: '' });
-        loadMosData();
+        loadMosData(controller.signal);
+        return () => controller.abort();
     }, [projectId, loadMosData]);
 
     const enrichedMosRows = useMemo(() => {
@@ -168,6 +180,7 @@ export default function AdminProyekPages({ section = 'overview' }) {
 
     const handleSubmitMos = async (e) => {
         e.preventDefault();
+        if (submitting) return;
         if (!projectId) {
             const msg = 'ID proyek tidak ditemukan.';
             setFeedback({ type: 'error', text: msg });

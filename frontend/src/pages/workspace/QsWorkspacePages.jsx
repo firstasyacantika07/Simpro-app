@@ -118,27 +118,39 @@ export default function QsWorkspacePages({
         }
     }, [buildings, editingReportId, rows]);
 
-    const loadReports = useCallback(async () => {
-        if (!projectId) return;
-        setLoading(true);
-        try {
-            const res = await apiClient.get(`/api/progress?proyek_id=${projectId}`);
-            const list = Array.isArray(res.data) ? res.data : res.data?.data || [];
-            setReports(list);
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal memuat laporan progress.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        } finally {
-            setLoading(false);
-        }
-    }, [projectId, notifyApiError]);
+    const loadReports = useCallback(
+        async (signal) => {
+            if (!projectId) return;
+            setLoading(true);
+            try {
+                const res = await apiClient.get(
+                    `/api/progress?proyek_id=${projectId}`,
+                    signal ? { signal } : undefined
+                );
+                if (signal?.aborted) return;
+                const list = Array.isArray(res.data) ? res.data : res.data?.data || [];
+                setReports(list);
+            } catch (err) {
+                if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+                const errMsg = err?.response?.data?.message || 'Gagal memuat laporan progress.';
+                setFeedback({
+                    type: 'error',
+                    text: errMsg,
+                });
+                notifyApiError(err, errMsg, { replaceKey: 'qs-reports-load' });
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
+                }
+            }
+        },
+        [projectId, notifyApiError]
+    );
 
     useEffect(() => {
-        loadReports();
+        const controller = new AbortController();
+        loadReports(controller.signal);
+        return () => controller.abort();
     }, [loadReports]);
 
     // Kalkulasi Progress pada Multi-Building Repeater
@@ -341,6 +353,7 @@ export default function QsWorkspacePages({
     };
 
     const handleSaveProgress = async (targetStatus) => {
+        if (submitting) return;
         const invalidRow = rows.find((r) => !String(r.uraian_pekerjaan || '').trim());
         if (invalidRow) {
             const warnMsg = 'Setiap baris bangunan pada form wajib memiliki uraian pekerjaan.';

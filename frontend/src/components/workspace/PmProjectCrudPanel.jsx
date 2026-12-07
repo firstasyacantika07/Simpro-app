@@ -116,30 +116,35 @@ export default function PmProjectCrudPanel({
     const [deleting, setDeleting] = useState(false);
     const [restoringId, setRestoringId] = useState(null);
 
-    const loadProjects = useCallback(async () => {
-        setLoading(true);
-        try {
-            const params = new URLSearchParams();
-            params.set('paginated', '1');
-            params.set('page', String(page));
-            params.set('limit', '9');
-            if (statusFilter === 'Arsip' || statusFilter === 'ALL_WITH_ARCHIVE') {
-                params.set('include_archived', '1');
-            }
-            if (statusFilter !== 'ALL' && statusFilter !== 'ALL_WITH_ARCHIVE') {
-                params.set('status', statusFilter);
-            }
-            if (lokasiFilter && lokasiFilter !== 'ALL') {
-                params.set('lokasi', lokasiFilter);
-            }
-            if (sortBy) {
-                params.set('sort', sortBy);
-            }
-            if (searchQuery.trim()) {
-                params.set('q', searchQuery.trim());
-            }
+    const loadProjects = useCallback(
+        async (signal) => {
+            setLoading(true);
+            try {
+                const params = new URLSearchParams();
+                params.set('paginated', '1');
+                params.set('page', String(page));
+                params.set('limit', '9');
+                if (statusFilter === 'Arsip' || statusFilter === 'ALL_WITH_ARCHIVE') {
+                    params.set('include_archived', '1');
+                }
+                if (statusFilter !== 'ALL' && statusFilter !== 'ALL_WITH_ARCHIVE') {
+                    params.set('status', statusFilter);
+                }
+                if (lokasiFilter && lokasiFilter !== 'ALL') {
+                    params.set('lokasi', lokasiFilter);
+                }
+                if (sortBy) {
+                    params.set('sort', sortBy);
+                }
+                if (searchQuery.trim()) {
+                    params.set('q', searchQuery.trim());
+                }
 
-            const res = await apiClient.get(`/api/proyek?${params.toString()}`);
+                const res = await apiClient.get(
+                    `/api/proyek?${params.toString()}`,
+                    signal ? { signal } : undefined
+                );
+                if (signal?.aborted) return;
             const list = Array.isArray(res.data?.data)
                 ? res.data.data
                 : Array.isArray(res.data)
@@ -165,17 +170,24 @@ export default function PmProjectCrudPanel({
                 });
             }
         } catch (err) {
-            notifyApiError(err, 'Gagal memuat daftar proyek.');
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+            notifyApiError(err, 'Gagal memuat daftar proyek.', { replaceKey: 'pm-projects-load' });
         } finally {
-            setLoading(false);
+            if (!signal?.aborted) {
+                setLoading(false);
+            }
         }
     }, [page, statusFilter, lokasiFilter, sortBy, searchQuery, notifyApiError]);
 
     useEffect(() => {
+        const controller = new AbortController();
         const timer = setTimeout(() => {
-            loadProjects();
+            loadProjects(controller.signal);
         }, 200);
-        return () => clearTimeout(timer);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
     }, [loadProjects]);
 
     useEffect(() => {

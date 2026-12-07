@@ -14,6 +14,7 @@ import QsWorkspacePages from './pages/workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './pages/workspace/LogistikWorkspacePages';
 import StaffProyekPages from './pages/workspace/StaffProyekPages';
 import ToastProvider from './context/ToastProvider';
+import { useToast } from './context/toastContext';
 import LogoutConfirmProvider from './context/LogoutConfirmProvider';
 import ProfileModalProvider from './context/ProfileModalProvider';
 import apiClient, {
@@ -78,7 +79,13 @@ function AuthAndRoleGuard({
           return;
         }
 
-        setAuthSession({ user: verifiedUser });
+        if (typeof window !== 'undefined') {
+          const prevStr = localStorage.getItem('user');
+          const nextStr = JSON.stringify(verifiedUser);
+          if (prevStr !== nextStr) {
+            setAuthSession({ user: verifiedUser });
+          }
+        }
         setAuthState({ status: 'authenticated', user: verifiedUser });
       } catch {
         if (!active) return;
@@ -187,10 +194,22 @@ function DashboardRedirectElement({ user }) {
   return <Navigate to={resolvePostLoginPath(user || getStoredUser())} replace />;
 }
 
+function ToastRouteCleaner() {
+  const location = useLocation();
+  const { clearStaleToasts } = useToast();
+
+  useEffect(() => {
+    clearStaleToasts(800);
+  }, [location.pathname, clearStaleToasts]);
+
+  return null;
+}
+
 function App() {
   return (
     <ToastProvider>
       <BrowserRouter>
+        <ToastRouteCleaner />
         <LogoutConfirmProvider>
           <ProfileModalProvider>
             <Routes>

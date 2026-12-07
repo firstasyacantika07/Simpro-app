@@ -16,6 +16,11 @@ import AuthLayout, {
 } from '../components/AuthLayout';
 import { useToast } from '../context/toastContext';
 import apiClient, { setAuthSession } from '../api/axiosClient';
+import {
+    hasMinPasswordLength,
+    hasPasswordLetterAndNumber,
+    validatePasswordStrength,
+} from '../utils/passwordValidation';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -99,9 +104,8 @@ export default function Register() {
         };
     }, [inviteToken, invitedEmailFromQuery]);
 
-    const hasMinLength = formData.password.length >= 6;
-    const hasLetterAndNumber =
-        /[a-zA-Z]/.test(formData.password) && /[0-9]/.test(formData.password);
+    const hasMinLength = hasMinPasswordLength(formData.password);
+    const hasLetterAndNumber = hasPasswordLetterAndNumber(formData.password);
     const passwordsMatch =
         formData.confirmPassword.length > 0 && formData.password === formData.confirmPassword;
 
@@ -125,10 +129,10 @@ export default function Register() {
             showWarning(msg);
             return;
         }
-        if (!hasMinLength) {
-            const msg = 'Password minimal 6 karakter.';
-            setError(msg);
-            showWarning(msg);
+        const pwCheck = validatePasswordStrength(formData.password);
+        if (!pwCheck.valid) {
+            setError(pwCheck.message);
+            showWarning(pwCheck.message);
             return;
         }
         if (formData.password !== formData.confirmPassword) {

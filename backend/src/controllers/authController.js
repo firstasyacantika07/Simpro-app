@@ -25,6 +25,7 @@ const {
   linkPendingInvitationsToNewUser,
   logActivity,
 } = require('../services/invitationService');
+const { validatePasswordStrength } = require('../utils/passwordValidation');
 
 function extractBearerToken(req) {
   const authHeader = String(req.headers.authorization || '').trim();
@@ -323,9 +324,10 @@ async function register(req, res) {
     });
   }
 
-  if (password.length < 6) {
+  const passwordCheck = validatePasswordStrength(password);
+  if (!passwordCheck.valid) {
     return res.status(400).json({
-      message: 'Password minimal 6 karakter.',
+      message: passwordCheck.message,
     });
   }
 
@@ -665,9 +667,10 @@ async function updateProfile(req, res) {
         message: 'Password saat ini wajib diisi untuk mengganti password.',
       });
     }
-    if (newPassword.length < 6) {
+    const newPwCheck = validatePasswordStrength(newPassword, { isUpdate: true });
+    if (!newPwCheck.valid) {
       return res.status(400).json({
-        message: 'Password baru minimal 6 karakter.',
+        message: newPwCheck.message,
       });
     }
     if (newPassword !== confirmPassword) {

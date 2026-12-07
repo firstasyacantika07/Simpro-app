@@ -16,6 +16,7 @@ const {
   linkPendingInvitationsToNewUser,
   logActivity,
 } = require('../services/invitationService');
+const { validatePasswordStrength } = require('../utils/passwordValidation');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -367,8 +368,9 @@ async function createUser(req, res) {
   if (!email || !EMAIL_REGEX.test(email)) {
     return res.status(400).json({ field: 'email', message: 'Format email tidak valid.' });
   }
-  if (!password || password.length < 6) {
-    return res.status(400).json({ field: 'password', message: 'Password minimal 6 karakter.' });
+  const pwCheck = validatePasswordStrength(password);
+  if (!pwCheck.valid) {
+    return res.status(400).json({ field: 'password', message: pwCheck.message });
   }
 
   const normalizedRole = normalizeSystemRole(rawRole);
@@ -505,8 +507,11 @@ async function updateUser(req, res) {
   if (rawEmail !== undefined && (!rawEmail || !EMAIL_REGEX.test(rawEmail))) {
     return res.status(400).json({ field: 'email', message: 'Format email tidak valid.' });
   }
-  if (rawPassword !== undefined && rawPassword !== '' && rawPassword.length < 6) {
-    return res.status(400).json({ field: 'password', message: 'Password baru minimal 6 karakter.' });
+  if (rawPassword !== undefined && rawPassword !== '') {
+    const pwCheck = validatePasswordStrength(rawPassword, { isUpdate: true });
+    if (!pwCheck.valid) {
+      return res.status(400).json({ field: 'password', message: pwCheck.message });
+    }
   }
 
   let nextSystemRole = undefined;

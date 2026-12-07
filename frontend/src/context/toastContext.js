@@ -9,6 +9,7 @@ export const ToastContext = createContext({
     showInfo: noop,
     notifyApiError: noop,
     dismissToast: noop,
+    clearStaleToasts: noop,
 });
 
 export function useToast() {

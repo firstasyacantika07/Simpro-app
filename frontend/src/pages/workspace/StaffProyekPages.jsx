@@ -49,41 +49,57 @@ export default function StaffProyekPages({ section = 'overview' }) {
     const [lightboxImage, setLightboxImage] = useState(null);
     const [mosSearch, setMosSearch] = useState('');
 
-    const loadStaffData = useCallback(async () => {
-        if (!projectId) return;
-        setLoading(true);
-        setErrorMsg('');
-        try {
-            const requests = [
-                apiClient
-                    .get(`/api/proyek/${projectId}/progress-harian`)
-                    .catch(() => ({ data: [] })),
-            ];
-
-            if (hasPermission('mos.view')) {
-                requests.push(
+    const loadStaffData = useCallback(
+        async (signal) => {
+            if (!projectId) return;
+            setLoading(true);
+            setErrorMsg('');
+            const reqConfig = signal ? { signal } : undefined;
+            try {
+                const requests = [
                     apiClient
-                        .get(`/api/fitur/mos?proyek_id=${projectId}`)
-                        .catch(() => ({ data: [] }))
-                );
-            } else {
-                requests.push(Promise.resolve({ data: [] }));
-            }
+                        .get(`/api/proyek/${projectId}/progress-harian`, reqConfig)
+                        .catch((err) => {
+                            if (err?.code === 'ERR_CANCELED') throw err;
+                            return { data: [] };
+                        }),
+                ];
 
-            const [progRes, mosRes] = await Promise.all(requests);
-            setProgressList(Array.isArray(progRes.data) ? progRes.data : progRes.data?.data || []);
-            setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal memuat data proyek.';
-            setErrorMsg(errMsg);
-            notifyApiError(err, errMsg);
-        } finally {
-            setLoading(false);
-        }
-    }, [projectId, hasPermission, notifyApiError]);
+                if (hasPermission('mos.view')) {
+                    requests.push(
+                        apiClient
+                            .get(`/api/fitur/mos?proyek_id=${projectId}`, reqConfig)
+                            .catch((err) => {
+                                if (err?.code === 'ERR_CANCELED') throw err;
+                                return { data: [] };
+                            })
+                    );
+                } else {
+                    requests.push(Promise.resolve({ data: [] }));
+                }
+
+                const [progRes, mosRes] = await Promise.all(requests);
+                if (signal?.aborted) return;
+                setProgressList(Array.isArray(progRes.data) ? progRes.data : progRes.data?.data || []);
+                setMosList(Array.isArray(mosRes.data) ? mosRes.data : mosRes.data?.data || []);
+            } catch (err) {
+                if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+                const errMsg = err?.response?.data?.message || 'Gagal memuat data proyek.';
+                setErrorMsg(errMsg);
+                notifyApiError(err, errMsg, { replaceKey: 'staff-data-load' });
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
+                }
+            }
+        },
+        [projectId, hasPermission, notifyApiError]
+    );
 
     useEffect(() => {
-        loadStaffData();
+        const controller = new AbortController();
+        loadStaffData(controller.signal);
+        return () => controller.abort();
     }, [loadStaffData]);
 
     const documentationItems = useMemo(() => {

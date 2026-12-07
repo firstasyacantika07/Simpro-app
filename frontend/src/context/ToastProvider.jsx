@@ -10,10 +10,11 @@ const DEFAULT_DURATIONS = {
 };
 
 const MAX_VISIBLE_TOASTS = 4;
-const DEDUPE_WINDOW_MS = 1200;
+const DEDUPE_WINDOW_MS = 2000;
 
 export default function ToastProvider({ children }) {
     const [toasts, setToasts] = useState([]);
+    const toastsRef = useRef([]);
     const timersRef = useRef(new Map());
     const closingTimersRef = useRef(new Map());
     const closingIdsRef = useRef(new Set());
@@ -36,14 +37,19 @@ export default function ToastProvider({ children }) {
         }
     }, []);
 
+    const commitToasts = useCallback((nextList) => {
+        toastsRef.current = nextList;
+        setToasts(nextList);
+    }, []);
+
     const removeToastImmediate = useCallback(
         (id) => {
             clearTimer(id);
             clearClosingTimer(id);
             closingIdsRef.current.delete(id);
-            setToasts((prev) => prev.filter((t) => t.id !== id));
+            commitToasts(toastsRef.current.filter((t) => t.id !== id));
         },
-        [clearTimer, clearClosingTimer]
+        [clearTimer, clearClosingTimer, commitToasts]
     );
 
     const dismissToast = useCallback(
@@ -51,8 +57,8 @@ export default function ToastProvider({ children }) {
             if (!id || closingIdsRef.current.has(id)) return;
             closingIdsRef.current.add(id);
             clearTimer(id);
-            setToasts((prev) =>
-                prev.map((t) => (t.id === id ? { ...t, closing: true } : t))
+            commitToasts(
+                toastsRef.current.map((t) => (t.id === id ? { ...t, closing: true } : t))
             );
             clearClosingTimer(id);
             const closingTimeout = setTimeout(() => {
@@ -60,7 +66,7 @@ export default function ToastProvider({ children }) {
             }, 180);
             closingTimersRef.current.set(id, closingTimeout);
         },
-        [clearTimer, clearClosingTimer, removeToastImmediate]
+        [clearTimer, clearClosingTimer, commitToasts, removeToastImmediate]
     );
 
     const scheduleAutoDismiss = useCallback(
@@ -75,16 +81,42 @@ export default function ToastProvider({ children }) {
         [clearTimer, dismissToast]
     );
 
+    const clearStaleToasts = useCallback(
+        (maxAgeMs = 800) => {
+            const now = Date.now();
+            const current = toastsRef.current;
+            if (current.length === 0) return;
+
+            const kept = [];
+            for (const toast of current) {
+                const age = now - Number(toast.createdAt || 0);
+                if (age >= maxAgeMs) {
+                    clearTimer(toast.id);
+                    clearClosingTimer(toast.id);
+                    closingIdsRef.current.delete(toast.id);
+                } else {
+                    kept.push(toast);
+                }
+            }
+            if (kept.length !== current.length) {
+                commitToasts(kept);
+            }
+        },
+        [clearTimer, clearClosingTimer, commitToasts]
+    );
+
     useEffect(() => {
         const timers = timersRef.current;
         const closingTimers = closingTimersRef.current;
         const closingIds = closingIdsRef.current;
+        const lastShown = lastShownRef.current;
         return () => {
             timers.forEach((timerId) => clearTimeout(timerId));
             timers.clear();
             closingTimers.forEach((t) => clearTimeout(t));
             closingTimers.clear();
             closingIds.clear();
+            lastShown.clear();
         };
     }, []);
 
@@ -96,6 +128,18 @@ export default function ToastProvider({ children }) {
             const now = Date.now();
             const replaceKey = options.replaceKey ? String(options.replaceKey) : '';
             const dedupeKey = `${type}:${message}`;
+            const duration = options.duration ?? DEFAULT_DURATIONS[type] ?? 4000;
+
+            // Cegah notifikasi identik yang masih aktif tampil atau muncul dalam jendela dedupe
+            const activeDuplicate = toastsRef.current.find(
+                (t) => !t.closing && t.type === type && t.message === message
+            );
+            if (activeDuplicate) {
+                lastShownRef.current.set(dedupeKey, now);
+                scheduleAutoDismiss(activeDuplicate.id, duration);
+                return activeDuplicate.id;
+            }
+
             const lastTime = lastShownRef.current.get(dedupeKey) || 0;
             if (now - lastTime < DEDUPE_WINDOW_MS) {
                 return '';
@@ -103,46 +147,48 @@ export default function ToastProvider({ children }) {
             lastShownRef.current.set(dedupeKey, now);
 
             const id = `toast-${++seqRef.current}-${now}`;
-            const duration = options.duration ?? DEFAULT_DURATIONS[type] ?? 4000;
 
-            setToasts((prev) => {
-                const filtered = replaceKey
-                    ? prev.filter((t) => {
-                          if (t.replaceKey === replaceKey) {
-                              clearTimer(t.id);
-                              clearClosingTimer(t.id);
-                              closingIdsRef.current.delete(t.id);
-                              return false;
-                          }
-                          return true;
-                      })
-                    : prev;
+            const current = toastsRef.current;
+            const filtered = replaceKey
+                ? current.filter((t) => {
+                      if (t.replaceKey === replaceKey) {
+                          clearTimer(t.id);
+                          clearClosingTimer(t.id);
+                          closingIdsRef.current.delete(t.id);
+                          return false;
+                      }
+                      return true;
+                  })
+                : current;
 
-                const next = [
-                    ...filtered,
-                    {
-                        id,
-                        type,
-                        title: options.title || '',
-                        message,
-                        replaceKey,
-                        closing: false,
-                    },
-                ];
-                if (next.length > MAX_VISIBLE_TOASTS) {
-                    const dropped = next[0];
-                    clearTimer(dropped.id);
-                    clearClosingTimer(dropped.id);
-                    closingIdsRef.current.delete(dropped.id);
-                    return next.slice(next.length - MAX_VISIBLE_TOASTS);
-                }
-                return next;
-            });
+            let next = [
+                ...filtered,
+                {
+                    id,
+                    type,
+                    title: options.title || '',
+                    message,
+                    replaceKey,
+                    createdAt: now,
+                    closing: false,
+                },
+            ];
 
+            if (next.length > MAX_VISIBLE_TOASTS) {
+                const dropped = next.slice(0, next.length - MAX_VISIBLE_TOASTS);
+                dropped.forEach((d) => {
+                    clearTimer(d.id);
+                    clearClosingTimer(d.id);
+                    closingIdsRef.current.delete(d.id);
+                });
+                next = next.slice(next.length - MAX_VISIBLE_TOASTS);
+            }
+
+            commitToasts(next);
             scheduleAutoDismiss(id, duration);
             return id;
         },
-        [clearTimer, clearClosingTimer, scheduleAutoDismiss]
+        [clearTimer, clearClosingTimer, commitToasts, scheduleAutoDismiss]
     );
 
     const showSuccess = useCallback(
@@ -163,6 +209,7 @@ export default function ToastProvider({ children }) {
     );
     const notifyApiError = useCallback(
         (err, fallback, options) => {
+            if (err?.code === 'ERR_CANCELED') return '';
             const safeMsg = formatSafeErrorMessage(err, fallback);
             if (!safeMsg) return '';
             return pushToast('error', safeMsg, options);
@@ -178,8 +225,17 @@ export default function ToastProvider({ children }) {
             showInfo,
             notifyApiError,
             dismissToast,
+            clearStaleToasts,
         }),
-        [showSuccess, showError, showWarning, showInfo, notifyApiError, dismissToast]
+        [
+            showSuccess,
+            showError,
+            showWarning,
+            showInfo,
+            notifyApiError,
+            dismissToast,
+            clearStaleToasts,
+        ]
     );
 
     return (

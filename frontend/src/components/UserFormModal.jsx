@@ -11,6 +11,7 @@ import {
     X,
 } from 'lucide-react';
 import { useToast } from '../context/toastContext';
+import { validatePasswordStrength } from '../utils/passwordValidation';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -45,10 +46,9 @@ function validateUserFields(form, { mode, existingUsers = [], editingUserId = nu
     }
 
     if (mode === 'create') {
-        if (!password) {
-            errors.password = 'Password wajib diisi.';
-        } else if (password.length < 6) {
-            errors.password = 'Password minimal 6 karakter.';
+        const pwCheck = validatePasswordStrength(password);
+        if (!pwCheck.valid) {
+            errors.password = pwCheck.message;
         }
 
         if (!confirmPassword) {
@@ -57,8 +57,9 @@ function validateUserFields(form, { mode, existingUsers = [], editingUserId = nu
             errors.confirmPassword = 'Konfirmasi password tidak cocok dengan password.';
         }
     } else if (password.length > 0) {
-        if (password.length < 6) {
-            errors.password = 'Password baru minimal 6 karakter.';
+        const pwCheck = validatePasswordStrength(password, { isUpdate: true });
+        if (!pwCheck.valid) {
+            errors.password = pwCheck.message;
         }
         if (confirmPassword !== password) {
             errors.confirmPassword = 'Konfirmasi password tidak cocok dengan password baru.';

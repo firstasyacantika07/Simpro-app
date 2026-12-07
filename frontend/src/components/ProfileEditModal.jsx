@@ -15,6 +15,7 @@ import {
 import apiClient, { getStoredUser, setAuthSession } from '../api/axiosClient';
 import { useToast } from '../context/toastContext';
 import { POSISI_LABELS, normalizePosisiKey, normalizeSystemRole } from '../utils/roleRouting';
+import { validatePasswordStrength } from '../utils/passwordValidation';
 
 export default function ProfileEditModal({ open, onClose }) {
     if (!open) return null;
@@ -118,8 +119,9 @@ function ProfileEditModalBody({ onClose }) {
                 showWarning('Masukkan password saat ini untuk mengganti password.');
                 return;
             }
-            if (newPassword.length < 6) {
-                showWarning('Password baru minimal 6 karakter.');
+            const pwCheck = validatePasswordStrength(newPassword, { isUpdate: true });
+            if (!pwCheck.valid) {
+                showWarning(pwCheck.message);
                 return;
             }
             if (newPassword !== confirmPassword) {
@@ -383,7 +385,7 @@ function ProfileEditModalBody({ onClose }) {
                                     type="password"
                                     value={newPassword}
                                     onChange={(e) => setNewPassword(e.target.value)}
-                                    placeholder="Min. 6 karakter"
+                                    placeholder="Min. 6 karakter (huruf & angka)"
                                     className="w-full bg-[#0e1626] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
                                 />
                             </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
     Edit3,
     Menu,
@@ -174,8 +174,9 @@ export default function SuperAdminPanel({ currentUser }) {
     // CMS editing state
     const [contentDrafts, setContentDrafts] = useState({});
     const [savingContentKey, setSavingContentKey] = useState('');
+    const skipInitialUsersDebounceRef = useRef(true);
 
-    const loadUsers = useCallback(async () => {
+    const loadUsers = useCallback(async (signal) => {
         setUsersLoading(true);
         try {
             const params = new URLSearchParams();
@@ -186,39 +187,48 @@ export default function SuperAdminPanel({ currentUser }) {
             params.set('page', String(userPage));
             params.set('limit', String(userLimit));
 
-            const usrRes = await apiClient.get(`/api/superadmin/users?${params.toString()}`);
+            const usrRes = await apiClient.get(
+                `/api/superadmin/users?${params.toString()}`,
+                signal ? { signal } : undefined
+            );
+            if (signal?.aborted) return;
             setUsers(usrRes.data?.data || []);
             if (usrRes.data?.pagination) {
                 setUserPagination(usrRes.data.pagination);
             }
         } catch (err) {
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
             const msg = err?.response?.data?.message || 'Gagal memuat daftar pengguna.';
             setFeedback({
                 type: 'error',
                 text: msg,
             });
-            notifyApiError(err, msg);
+            notifyApiError(err, msg, { replaceKey: 'superadmin-users-load' });
         } finally {
-            setUsersLoading(false);
+            if (!signal?.aborted) {
+                setUsersLoading(false);
+            }
         }
     }, [userSearch, userRoleFilter, userPosisiFilter, userStatusFilter, userPage, userLimit, notifyApiError]);
 
-    const loadData = useCallback(async () => {
+    const loadData = useCallback(async (signal) => {
         setLoading(true);
         setFeedback({ type: '', text: '' });
+        const reqConfig = signal ? { signal } : undefined;
         try {
             const [ovRes, invRes, prjRes, logRes, rolesRes, permRes, cmsRes] =
                 await Promise.all([
-                    apiClient.get('/api/superadmin/overview').catch(() => ({ data: { data: null } })),
-                    apiClient.get('/api/superadmin/invitations'),
-                    apiClient.get('/api/superadmin/projects'),
-                    apiClient.get('/api/superadmin/activity-logs?limit=150'),
-                    apiClient.get('/api/superadmin/roles').catch(() => ({ data: { data: [] } })),
+                    apiClient.get('/api/superadmin/overview', reqConfig).catch(() => ({ data: { data: null } })),
+                    apiClient.get('/api/superadmin/invitations', reqConfig),
+                    apiClient.get('/api/superadmin/projects', reqConfig),
+                    apiClient.get('/api/superadmin/activity-logs?limit=150', reqConfig),
+                    apiClient.get('/api/superadmin/roles', reqConfig).catch(() => ({ data: { data: [] } })),
                     apiClient
-                        .get('/api/superadmin/permissions')
+                        .get('/api/superadmin/permissions', reqConfig)
                         .catch(() => ({ data: { data: { catalog: [], roles: [], matrix: {} } } })),
-                    apiClient.get('/api/superadmin/content').catch(() => ({ data: { data: [] } })),
+                    apiClient.get('/api/superadmin/content', reqConfig).catch(() => ({ data: { data: [] } })),
                 ]);
+            if (signal?.aborted) return;
 
             if (ovRes.data?.data) setOverview(ovRes.data.data);
             setInvitations(invRes.data?.data || []);
@@ -239,28 +249,41 @@ export default function SuperAdminPanel({ currentUser }) {
                 };
             });
             setContentDrafts(drafts);
-            await loadUsers();
+            await loadUsers(signal);
         } catch (err) {
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
             const msg = err?.response?.data?.message || 'Gagal memuat data SuperAdmin.';
             setFeedback({
                 type: 'error',
                 text: msg,
             });
-            notifyApiError(err, msg);
+            notifyApiError(err, msg, { replaceKey: 'superadmin-load' });
         } finally {
-            setLoading(false);
+            if (!signal?.aborted) {
+                setLoading(false);
+            }
         }
     }, [loadUsers, notifyApiError]);
 
     useEffect(() => {
-        loadData();
+        const controller = new AbortController();
+        loadData(controller.signal);
+        return () => controller.abort();
     }, [loadData]);
 
     useEffect(() => {
+        if (skipInitialUsersDebounceRef.current) {
+            skipInitialUsersDebounceRef.current = false;
+            return undefined;
+        }
+        const controller = new AbortController();
         const timer = setTimeout(() => {
-            loadUsers();
+            loadUsers(controller.signal);
         }, 250);
-        return () => clearTimeout(timer);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
     }, [loadUsers]);
 
     const handleLogout = () => {

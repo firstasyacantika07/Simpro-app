@@ -13,6 +13,7 @@ import apiClient, {
     setAuthSession,
 } from '../api/axiosClient';
 import { resolvePostLoginPath } from '../utils/roleRouting';
+import { validatePasswordStrength } from '../utils/passwordValidation';
 
 const REMEMBER_IDENTIFIER_KEY = 'simpro_remember_identifier';
 
@@ -165,6 +166,14 @@ export default function Login() {
         e.preventDefault();
         setResetMsg('');
         setResetError('');
+
+        const pwCheck = validatePasswordStrength(newPassword, { isUpdate: true });
+        if (!pwCheck.valid) {
+            setResetError(pwCheck.message);
+            showWarning(pwCheck.message);
+            return;
+        }
+
         setResetLoading(true);
 
         try {
@@ -432,7 +441,7 @@ export default function Login() {
                                         type={showNewPassword ? 'text' : 'password'}
                                         required
                                         minLength={6}
-                                        placeholder="Minimal 6 karakter"
+                                        placeholder="Min. 6 karakter (huruf & angka)"
                                         className={`${AUTH_INPUT_CLASS} pr-10`}
                                         value={newPassword}
                                         onChange={(e) => setNewPassword(e.target.value)}

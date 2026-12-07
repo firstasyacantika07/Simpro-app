@@ -196,7 +196,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         return () => clearTimeout(timer);
     }, [kmSearchInput]);
 
-    const loadKelolaMaterialData = useCallback(async () => {
+    const loadKelolaMaterialData = useCallback(async (signal) => {
         if (activeSection !== 'materials') return;
         setKmLoading(true);
         try {
@@ -212,8 +212,10 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
             if (kmViewMode === 'recap') {
                 const res = await apiClient.get(
-                    `/api/fitur/mos/recap?${baseParams.toString()}`
+                    `/api/fitur/mos/recap?${baseParams.toString()}`,
+                    signal ? { signal } : undefined
                 );
+                if (signal?.aborted) return;
                 const rows = Array.isArray(res.data?.data) ? res.data.data : [];
                 const pag = res.data?.pagination || {
                     page: 1,
@@ -225,8 +227,10 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 setKmRecapPagination(pag);
             } else {
                 const res = await apiClient.get(
-                    `/api/fitur/mos/transactions?${baseParams.toString()}`
+                    `/api/fitur/mos/transactions?${baseParams.toString()}`,
+                    signal ? { signal } : undefined
                 );
+                if (signal?.aborted) return;
                 const rows = Array.isArray(res.data?.data) ? res.data.data : [];
                 const pag = res.data?.pagination || {
                     page: 1,
@@ -238,14 +242,21 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 setKmTxPagination(pag);
             }
         } catch (err) {
-            notifyApiError(err, 'Gagal memuat data material MOS dari server.');
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+            notifyApiError(err, 'Gagal memuat data material MOS dari server.', {
+                replaceKey: 'logistik-mos-load',
+            });
         } finally {
-            setKmLoading(false);
+            if (!signal?.aborted) {
+                setKmLoading(false);
+            }
         }
     }, [activeSection, kmViewMode, kmProjectFilter, kmSearch, kmPage, notifyApiError]);
 
     useEffect(() => {
-        loadKelolaMaterialData();
+        const controller = new AbortController();
+        loadKelolaMaterialData(controller.signal);
+        return () => controller.abort();
     }, [loadKelolaMaterialData]);
 
     const openGroupTransactionsModal = useCallback(
@@ -420,7 +431,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
     const handleSubmitKmEdit = async (e) => {
         e.preventDefault();
-        if (!kmEditTx) return;
+        if (!kmEditTx || kmSubmittingEdit) return;
         const targetProyekId = Number(kmEditForm.proyek_id);
         const nama = normalizeMaterialLabel(kmEditForm.nama_material);
         const satuan = normalizeMaterialLabel(kmEditForm.satuan);
@@ -475,32 +486,38 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 keterangan: kmEditForm.keterangan.trim() || null,
             });
             showSuccess(
-                res.data?.message || `Transaksi "${nama}" (#${kmEditTx.id}) berhasil diperbarui.`
+                res.data?.message || `Transaksi "${nama}" (#${kmEditTx.id}) berhasil diperbarui.`,
+                { replaceKey: 'logistik-mos-crud' }
             );
             const activeGroup = kmGroupModal.open ? kmGroupModal.group : null;
             setKmEditTx(null);
             await refreshAllMaterialViews(activeGroup);
         } catch (err) {
-            notifyApiError(err, 'Gagal memperbarui transaksi material MOS.');
+            notifyApiError(err, 'Gagal memperbarui transaksi material MOS.', {
+                replaceKey: 'logistik-mos-crud',
+            });
         } finally {
             setKmSubmittingEdit(false);
         }
     };
 
     const handleConfirmKmDelete = async () => {
-        if (!kmDeleteTx) return;
+        if (!kmDeleteTx || kmSubmittingDelete) return;
         setKmSubmittingDelete(true);
         try {
             const res = await apiClient.delete(`/api/fitur/mos/${kmDeleteTx.id}`);
             showSuccess(
                 res.data?.message ||
-                    `Transaksi "${kmDeleteTx.nama_material}" (#${kmDeleteTx.id}) berhasil dihapus.`
+                    `Transaksi "${kmDeleteTx.nama_material}" (#${kmDeleteTx.id}) berhasil dihapus.`,
+                { replaceKey: 'logistik-mos-crud' }
             );
             const activeGroup = kmGroupModal.open ? kmGroupModal.group : null;
             setKmDeleteTx(null);
             await refreshAllMaterialViews(activeGroup);
         } catch (err) {
-            notifyApiError(err, 'Gagal menghapus transaksi material MOS.');
+            notifyApiError(err, 'Gagal menghapus transaksi material MOS.', {
+                replaceKey: 'logistik-mos-crud',
+            });
         } finally {
             setKmSubmittingDelete(false);
         }
@@ -752,6 +769,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     // 6. Quick-Add Supplier Baru (cegah duplikat & otomatis pilih)
     const handleQuickAddSupplier = async (e) => {
         e.preventDefault();
+        if (savingSupplier) return;
         const cleanName = supplierForm.nama_supplier.trim();
         if (!cleanName) return;
 
@@ -807,6 +825,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     // 3. Validasi & simpan penerimaan material (/projects/:projectId/mos)
     const handleSubmitIncoming = async (e) => {
         e.preventDefault();
+        if (submitting) return;
 
         const assignedProjectIds = new Set(
             assignedProjects.map((p) => Number(p?.id)).filter((id) => Number.isFinite(id) && id > 0)
@@ -944,7 +963,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 type: 'success',
                 text: okMsg,
             });
-            showSuccess(okMsg);
+            showSuccess(okMsg, { replaceKey: 'logistik-mos-crud' });
             await Promise.all([loadLogistikData(), loadMosRecap()]);
         } catch (err) {
             const errMsg =
@@ -954,7 +973,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 type: 'error',
                 text: errMsg,
             });
-            notifyApiError(err, errMsg);
+            notifyApiError(err, errMsg, { replaceKey: 'logistik-mos-crud' });
         } finally {
             setSubmitting(false);
         }
