@@ -374,7 +374,7 @@ export default function PmProjectCrudPanel({
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
-                            onClick={loadProjects}
+                            onClick={() => loadProjects()}
                             disabled={loading}
                             className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer disabled:opacity-50"
                             title="Muat ulang daftar proyek"

@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import ToastContainer from '../components/ToastContainer';
 import { ToastContext, formatSafeErrorMessage } from './toastContext';
+import { isCanceledError, isPageUnloading } from '../api/axiosClient';
 
 const DEFAULT_DURATIONS = {
     success: 3800,
@@ -209,7 +210,7 @@ export default function ToastProvider({ children }) {
     );
     const notifyApiError = useCallback(
         (err, fallback, options) => {
-            if (err?.code === 'ERR_CANCELED') return '';
+            if (isCanceledError(err) || isPageUnloading()) return '';
             const safeMsg = formatSafeErrorMessage(err, fallback);
             if (!safeMsg) return '';
             return pushToast('error', safeMsg, options);

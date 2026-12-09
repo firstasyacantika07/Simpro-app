@@ -26,6 +26,9 @@ import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
 import { useToast } from '../../context/toastContext';
+import TablePagination from '../../components/TablePagination';
+import StableTableWrapper from '../../components/StableTableWrapper';
+import useTablePagination from '../../hooks/useTablePagination';
 
 function getTodayDateString() {
     return new Date().toISOString().slice(0, 10);
@@ -125,6 +128,13 @@ export default function AdminProyekPages({ section = 'overview' }) {
                 String(r.satuan || '').toLowerCase().includes(q)
         );
     }, [enrichedMosRows, searchQuery]);
+
+    const mosTablePagination = useTablePagination(filteredMosRows, {
+        resetKey: `${projectId}-${searchQuery}`,
+    });
+    const reportMosPagination = useTablePagination(enrichedMosRows, {
+        resetKey: `${projectId}`,
+    });
 
     const summary = useMemo(() => {
         const totalMasuk = enrichedMosRows.reduce((s, r) => s + r.jumlah_masuk_num, 0);
@@ -409,7 +419,7 @@ export default function AdminProyekPages({ section = 'overview' }) {
                             </div>
                             <button
                                 type="button"
-                                onClick={loadMosData}
+                                onClick={() => loadMosData()}
                                 disabled={loading}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs text-slate-200 cursor-pointer"
                             >
@@ -650,68 +660,99 @@ export default function AdminProyekPages({ section = 'overview' }) {
                             </span>
                         </div>
 
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={mosTablePagination.limit}
+                            totalItems={mosTablePagination.total}
+                            totalPages={mosTablePagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[1000px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Kode</th>
-                                        <th className="px-4 py-3">Nama Material</th>
-                                        <th className="px-4 py-3">Masuk</th>
-                                        <th className="px-4 py-3">Terpakai</th>
-                                        <th className="px-4 py-3">Sisa</th>
-                                        <th className="px-4 py-3">Satuan</th>
-                                        <th className="px-4 py-3">Tanggal</th>
-                                        <th className="px-4 py-3">Aksi</th>
+                                        <th className="px-4 py-3 w-[11%]">Kode</th>
+                                        <th className="px-4 py-3 w-[23%]">Nama Material</th>
+                                        <th className="px-4 py-3 w-[10%] text-right">Masuk</th>
+                                        <th className="px-4 py-3 w-[10%] text-right">Terpakai</th>
+                                        <th className="px-4 py-3 w-[10%] text-right">Sisa</th>
+                                        <th className="px-4 py-3 w-[9%] text-center">Satuan</th>
+                                        <th className="px-4 py-3 w-[11%]">Tanggal</th>
+                                        <th className="px-4 py-3 w-[16%] text-right">Aksi</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredMosRows.map((row) => (
-                                        <tr key={row.id} className="hover:bg-slate-900/40">
-                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                                {row.kode_material || '-'}
-                                            </td>
-                                            <td className="px-4 py-3 font-medium text-white">
-                                                {row.nama_material}
-                                            </td>
-                                            <td className="px-4 py-3 text-sky-300 tabular-nums">
-                                                {row.jumlah_masuk_num}
-                                            </td>
-                                            <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                                {row.jumlah_terpakai_num}
-                                            </td>
-                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                                {row.sisa_num}
-                                            </td>
-                                            <td className="px-4 py-3">{row.satuan || 'Unit'}</td>
-                                            <td className="px-4 py-3 whitespace-nowrap">
-                                                {row.tanggal_update
-                                                    ? String(row.tanggal_update).slice(0, 10)
-                                                    : '-'}
-                                            </td>
-                                            <td className="px-4 py-3">
-                                                <PermissionGuard permission="mos.manage" silent>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => startEdit(row)}
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 cursor-pointer"
-                                                        >
-                                                            <Edit3 className="w-3.5 h-3.5" />
-                                                            <span>Edit</span>
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setPendingDeleteRow(row)}
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 cursor-pointer"
-                                                        >
-                                                            <Trash2 className="w-3.5 h-3.5" />
-                                                            <span>Hapus</span>
-                                                        </button>
+                                    {mosTablePagination.paginatedItems.map((row) => {
+                                        const rawDate = row.tanggal_update
+                                            ? String(row.tanggal_update).slice(0, 10)
+                                            : '';
+                                        const formattedDate = rawDate
+                                            ? new Date(`${rawDate}T00:00:00`).toLocaleDateString('id-ID', {
+                                                  day: '2-digit',
+                                                  month: 'short',
+                                                  year: 'numeric',
+                                              })
+                                            : '-';
+                                        return (
+                                            <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
+                                                <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                    <div className="break-words">
+                                                        {row.kode_material || '-'}
                                                     </div>
-                                                </PermissionGuard>
-                                            </td>
-                                        </tr>
-                                    ))}
+                                                </td>
+                                                <td className="px-4 py-3 font-semibold text-white">
+                                                    <div className="break-words">
+                                                        {row.nama_material || '-'}
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                                    {Number(row.jumlah_masuk_num || 0).toLocaleString('id-ID', {
+                                                        maximumFractionDigits: 2,
+                                                    })}
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                    {Number(row.jumlah_terpakai_num || 0).toLocaleString('id-ID', {
+                                                        maximumFractionDigits: 2,
+                                                    })}
+                                                </td>
+                                                <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                    {Number(row.sisa_num || 0).toLocaleString('id-ID', {
+                                                        maximumFractionDigits: 2,
+                                                    })}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                        {row.satuan || 'Unit'}
+                                                    </span>
+                                                </td>
+                                                <td
+                                                    className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                    title={rawDate}
+                                                >
+                                                    {formattedDate}
+                                                </td>
+                                                <td className="px-4 py-3 text-right">
+                                                    <PermissionGuard permission="mos.manage" silent>
+                                                        <div className="inline-flex items-center justify-end gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => startEdit(row)}
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
+                                                            >
+                                                                <Edit3 className="w-3 h-3 shrink-0" />
+                                                                <span>Edit</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setPendingDeleteRow(row)}
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
+                                                            >
+                                                                <Trash2 className="w-3 h-3 shrink-0" />
+                                                                <span>Hapus</span>
+                                                            </button>
+                                                        </div>
+                                                    </PermissionGuard>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                     {filteredMosRows.length === 0 && (
                                         <tr>
                                             <td
@@ -726,7 +767,8 @@ export default function AdminProyekPages({ section = 'overview' }) {
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...mosTablePagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -772,37 +814,56 @@ export default function AdminProyekPages({ section = 'overview' }) {
                         </div>
                     </div>
 
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={reportMosPagination.limit}
+                            totalItems={reportMosPagination.total}
+                            totalPages={reportMosPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                 <tr>
-                                    <th className="px-4 py-3">Kode</th>
-                                    <th className="px-4 py-3">Nama Material</th>
-                                    <th className="px-4 py-3">Masuk</th>
-                                    <th className="px-4 py-3">Terpakai</th>
-                                    <th className="px-4 py-3">Sisa</th>
-                                    <th className="px-4 py-3">Satuan</th>
+                                    <th className="px-4 py-3 w-[14%]">Kode</th>
+                                    <th className="px-4 py-3 w-[34%]">Nama Material</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Masuk</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Terpakai</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Sisa</th>
+                                    <th className="px-4 py-3 w-[10%] text-center">Satuan</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {enrichedMosRows.map((row) => (
-                                    <tr key={row.id}>
-                                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                            {row.kode_material || '-'}
+                                {reportMosPagination.paginatedItems.map((row) => (
+                                    <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
+                                        <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                            <div className="break-words">
+                                                {row.kode_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 font-medium text-white">
-                                            {row.nama_material}
+                                        <td className="px-4 py-3 font-semibold text-white">
+                                            <div className="break-words">
+                                                {row.nama_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 text-sky-300 tabular-nums">
-                                            {row.jumlah_masuk_num}
+                                        <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                            {Number(row.jumlah_masuk_num || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                            {row.jumlah_terpakai_num}
+                                        <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                            {Number(row.jumlah_terpakai_num || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                            {row.sisa_num}
+                                        <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                            {Number(row.sisa_num || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3">{row.satuan || 'Unit'}</td>
+                                        <td className="px-4 py-3 text-center">
+                                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                {row.satuan || 'Unit'}
+                                            </span>
+                                        </td>
                                     </tr>
                                 ))}
                                 {enrichedMosRows.length === 0 && (
@@ -817,6 +878,8 @@ export default function AdminProyekPages({ section = 'overview' }) {
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...reportMosPagination.paginationProps} />
                     </div>
                 </div>
             )}

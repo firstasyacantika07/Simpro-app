@@ -26,6 +26,9 @@ import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import TablePagination from '../../components/TablePagination';
+import StableTableWrapper from '../../components/StableTableWrapper';
+import useTablePagination from '../../hooks/useTablePagination';
 import {
     ProtectedReportImage,
     ReportImageLightbox,
@@ -160,6 +163,10 @@ export default function StaffProyekPages({ section = 'overview' }) {
                 String(m.kode_material || '').toLowerCase().includes(q)
         );
     }, [mosSummary, mosSearch]);
+
+    const staffMosPagination = useTablePagination(filteredMos, {
+        resetKey: `${projectId}-${mosSearch}`,
+    });
 
     const analytics = useMemo(() => {
         const byDate = new Map();
@@ -565,8 +572,9 @@ export default function StaffProyekPages({ section = 'overview' }) {
                         </div>
                         <button
                             type="button"
-                            onClick={loadStaffData}
-                            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white cursor-pointer"
+                            onClick={() => loadStaffData()}
+                            disabled={loading}
+                            className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white disabled:opacity-60 cursor-pointer"
                         >
                             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                             <span>Refresh</span>
@@ -640,37 +648,56 @@ export default function StaffProyekPages({ section = 'overview' }) {
                             </div>
                         </div>
 
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <StableTableWrapper
+                                limit={staffMosPagination.limit}
+                                totalItems={staffMosPagination.total}
+                                totalPages={staffMosPagination.totalPages}
+                            >
+                            <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Kode</th>
-                                        <th className="px-4 py-3">Nama Material</th>
-                                        <th className="px-4 py-3">Masuk</th>
-                                        <th className="px-4 py-3">Terpakai</th>
-                                        <th className="px-4 py-3">Sisa Stok</th>
-                                        <th className="px-4 py-3">Satuan</th>
+                                        <th className="px-4 py-3 w-[14%]">Kode</th>
+                                        <th className="px-4 py-3 w-[34%]">Nama Material</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Masuk</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Terpakai</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Sisa Stok</th>
+                                        <th className="px-4 py-3 w-[10%] text-center">Satuan</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredMos.map((m) => (
-                                        <tr key={m.key}>
-                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                                {m.kode_material}
+                                    {staffMosPagination.paginatedItems.map((m) => (
+                                        <tr key={m.key} className="hover:bg-slate-900/40 transition-colors">
+                                            <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                <div className="break-words">
+                                                    {m.kode_material || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3 font-medium text-white">
-                                                {m.nama_material}
+                                            <td className="px-4 py-3 font-semibold text-white">
+                                                <div className="break-words">
+                                                    {m.nama_material || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3 text-sky-300 tabular-nums">
-                                                {Number(m.total_masuk.toFixed(2))}
+                                            <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                                {Number(m.total_masuk || 0).toLocaleString('id-ID', {
+                                                    maximumFractionDigits: 2,
+                                                })}
                                             </td>
-                                            <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                                {Number(m.total_terpakai.toFixed(2))}
+                                            <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                {Number(m.total_terpakai || 0).toLocaleString('id-ID', {
+                                                    maximumFractionDigits: 2,
+                                                })}
                                             </td>
-                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                                {Number(m.sisa.toFixed(2))}
+                                            <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                {Number(m.sisa || 0).toLocaleString('id-ID', {
+                                                    maximumFractionDigits: 2,
+                                                })}
                                             </td>
-                                            <td className="px-4 py-3">{m.satuan}</td>
+                                            <td className="px-4 py-3 text-center">
+                                                <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                    {m.satuan || 'Unit'}
+                                                </span>
+                                            </td>
                                         </tr>
                                     ))}
                                     {filteredMos.length === 0 && (
@@ -682,6 +709,8 @@ export default function StaffProyekPages({ section = 'overview' }) {
                                     )}
                                 </tbody>
                             </table>
+                            </StableTableWrapper>
+                            <TablePagination {...staffMosPagination.paginationProps} />
                         </div>
                     </div>
                 </PermissionGuard>

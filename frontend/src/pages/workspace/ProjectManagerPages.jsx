@@ -1,5 +1,8 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import TablePagination from '../../components/TablePagination';
+import StableTableWrapper from '../../components/StableTableWrapper';
+import useTablePagination from '../../hooks/useTablePagination';
 import {
     Building2,
     Users,
@@ -215,6 +218,15 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                 m.kode_material.toLowerCase().includes(q)
         );
     }, [mosSummary, mosSearch]);
+
+    const membersPagination = useTablePagination(members, { resetKey: `${projectId}` });
+    const invitationsPagination = useTablePagination(invitations, { resetKey: `${projectId}` });
+    const progressPagination = useTablePagination(filteredProgress, {
+        resetKey: `${projectId}-${selectedBuildingId}`,
+    });
+    const mosSummaryPagination = useTablePagination(filteredMosSummary, {
+        resetKey: `${projectId}-${mosSearch}`,
+    });
 
     const handleUpdateProject = async (e) => {
         e.preventDefault();
@@ -965,25 +977,30 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                             </h3>
                             <button
                                 type="button"
-                                onClick={loadPmData}
+                                onClick={() => loadPmData()}
                                 className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
                             >
                                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                                 <span>Refresh</span>
                             </button>
                         </div>
-                        <table className="w-full text-left text-xs text-slate-300">
+                        <StableTableWrapper
+                            limit={membersPagination.limit}
+                            totalItems={membersPagination.total}
+                            totalPages={membersPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-4 py-3">Nama</th>
-                                    <th className="px-4 py-3">Email</th>
-                                    <th className="px-4 py-3">Role Proyek</th>
-                                    <th className="px-4 py-3">Bergabung</th>
-                                    <th className="px-4 py-3">Aksi</th>
+                                    <th className="px-4 py-3 w-[22%]">Nama</th>
+                                    <th className="px-4 py-3 w-[28%]">Email</th>
+                                    <th className="px-4 py-3 w-[20%]">Role Proyek</th>
+                                    <th className="px-4 py-3 w-[16%]">Bergabung</th>
+                                    <th className="px-4 py-3 w-[14%]">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {members.map((m) => (
+                                {membersPagination.paginatedItems.map((m) => (
                                     <tr key={m.id}>
                                         <td className="px-4 py-3 font-medium text-white">{m.nama}</td>
                                         <td className="px-4 py-3">{m.email}</td>
@@ -1013,6 +1030,8 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                 ))}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...membersPagination.paginationProps} />
                     </div>
 
                     {/* Status Undangan Proyek */}
@@ -1022,18 +1041,23 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                 Riwayat & Status Undangan Proyek ({invitations.length})
                             </h3>
                         </div>
-                        <table className="w-full text-left text-xs text-slate-300">
+                        <StableTableWrapper
+                            limit={invitationsPagination.limit}
+                            totalItems={invitationsPagination.total}
+                            totalPages={invitationsPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-4 py-3">Penerima</th>
-                                    <th className="px-4 py-3">Role Ditawarkan</th>
-                                    <th className="px-4 py-3">Dikirim / Batas</th>
-                                    <th className="px-4 py-3">Status</th>
-                                    <th className="px-4 py-3">Aksi</th>
+                                    <th className="px-4 py-3 w-[28%]">Penerima</th>
+                                    <th className="px-4 py-3 w-[18%]">Role Ditawarkan</th>
+                                    <th className="px-4 py-3 w-[22%]">Dikirim / Batas</th>
+                                    <th className="px-4 py-3 w-[14%]">Status</th>
+                                    <th className="px-4 py-3 w-[18%]">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {invitations.map((inv) => {
+                                {invitationsPagination.paginatedItems.map((inv) => {
                                     const stMeta = getInvitationStatusMeta(inv.status);
                                     const canResend = inv.status === 'Pending' || inv.status === 'Expired';
                                     const canCancel = inv.status === 'Pending';
@@ -1124,6 +1148,8 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...invitationsPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -1149,21 +1175,26 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                         </select>
                     </div>
 
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={progressPagination.limit}
+                            totalItems={progressPagination.total}
+                            totalPages={progressPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[900px] text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-4 py-3">Tanggal</th>
-                                    <th className="px-4 py-3">Bangunan</th>
-                                    <th className="px-4 py-3">Uraian Pekerjaan</th>
-                                    <th className="px-4 py-3">Bobot</th>
-                                    <th className="px-4 py-3">Cuaca</th>
-                                    <th className="px-4 py-3">Pelapor</th>
-                                    <th className="px-4 py-3">Foto</th>
+                                    <th className="px-4 py-3 w-[12%]">Tanggal</th>
+                                    <th className="px-4 py-3 w-[16%]">Bangunan</th>
+                                    <th className="px-4 py-3 w-[28%]">Uraian Pekerjaan</th>
+                                    <th className="px-4 py-3 w-[10%]">Bobot</th>
+                                    <th className="px-4 py-3 w-[10%]">Cuaca</th>
+                                    <th className="px-4 py-3 w-[14%]">Pelapor</th>
+                                    <th className="px-4 py-3 w-[10%]">Foto</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {filteredProgress.map((p) => {
+                                {progressPagination.paginatedItems.map((p) => {
                                     const firstWebp =
                                         Array.isArray(p.images) && p.images.length > 0
                                             ? p.images[0]
@@ -1236,6 +1267,8 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...progressPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -1256,37 +1289,56 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                         />
                     </div>
 
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={mosSummaryPagination.limit}
+                            totalItems={mosSummaryPagination.total}
+                            totalPages={mosSummaryPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                 <tr>
-                                    <th className="px-4 py-3">Kode</th>
-                                    <th className="px-4 py-3">Nama Material</th>
-                                    <th className="px-4 py-3">Total Masuk</th>
-                                    <th className="px-4 py-3">Total Terpakai</th>
-                                    <th className="px-4 py-3">Sisa Stok</th>
-                                    <th className="px-4 py-3">Satuan</th>
+                                    <th className="px-4 py-3 w-[14%]">Kode</th>
+                                    <th className="px-4 py-3 w-[34%]">Nama Material</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Total Masuk</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Total Terpakai</th>
+                                    <th className="px-4 py-3 w-[14%] text-right">Sisa Stok</th>
+                                    <th className="px-4 py-3 w-[10%] text-center">Satuan</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {filteredMosSummary.map((m) => (
-                                    <tr key={m.key}>
-                                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                            {m.kode_material}
+                                {mosSummaryPagination.paginatedItems.map((m) => (
+                                    <tr key={m.key} className="hover:bg-slate-900/40 transition-colors">
+                                        <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                            <div className="break-words">
+                                                {m.kode_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 font-medium text-white">
-                                            {m.nama_material}
+                                        <td className="px-4 py-3 font-semibold text-white">
+                                            <div className="break-words">
+                                                {m.nama_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 text-blue-400 tabular-nums">
-                                            {m.total_masuk}
+                                        <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                            {Number(m.total_masuk || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                            {m.total_terpakai}
+                                        <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                            {Number(m.total_terpakai || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                            {m.sisa}
+                                        <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                            {Number(m.sisa || 0).toLocaleString('id-ID', {
+                                                maximumFractionDigits: 2,
+                                            })}
                                         </td>
-                                        <td className="px-4 py-3">{m.satuan}</td>
+                                        <td className="px-4 py-3 text-center">
+                                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                {m.satuan || 'Unit'}
+                                            </span>
+                                        </td>
                                     </tr>
                                 ))}
                                 {filteredMosSummary.length === 0 && (
@@ -1298,6 +1350,8 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...mosSummaryPagination.paginationProps} />
                     </div>
                 </div>
             )}

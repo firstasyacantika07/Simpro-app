@@ -314,7 +314,7 @@ export default function GlobalPortalPage({ currentUser }) {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={loadPortalData}
+                                    onClick={() => loadPortalData()}
                                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
                                 >
                                     <span>Muat Ulang Status</span>

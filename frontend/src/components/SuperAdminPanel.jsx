@@ -19,8 +19,6 @@ import {
     Ban,
     UserPlus,
     AlertTriangle,
-    ChevronLeft,
-    ChevronRight,
     UserPen,
 } from 'lucide-react';
 import {
@@ -58,6 +56,9 @@ import {
     normalizeSystemRole,
     normalizePosisiKey,
 } from '../utils/roleRouting';
+import TablePagination from './TablePagination';
+import StableTableWrapper from './StableTableWrapper';
+import useTablePagination from '../hooks/useTablePagination';
 
 const PIE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899'];
 
@@ -146,6 +147,17 @@ export default function SuperAdminPanel({ currentUser }) {
 
     const [mosProjectFilter, setMosProjectFilter] = useState('ALL');
 
+    // Server-side pagination state untuk Log Aktivitas
+    const [logPage, setLogPage] = useState(1);
+    const [logLimit, setLogLimit] = useState(10);
+    const [logPagination, setLogPagination] = useState({
+        total: 0,
+        currentPage: 1,
+        totalPages: 1,
+        limit: 10,
+    });
+    const skipInitialLogsEffectRef = useRef(true);
+
     // Invitation filter/cancel state
     const [invitationStatusFilter, setInvitationStatusFilter] = useState('ALL');
 
@@ -221,7 +233,7 @@ export default function SuperAdminPanel({ currentUser }) {
                     apiClient.get('/api/superadmin/overview', reqConfig).catch(() => ({ data: { data: null } })),
                     apiClient.get('/api/superadmin/invitations', reqConfig),
                     apiClient.get('/api/superadmin/projects', reqConfig),
-                    apiClient.get('/api/superadmin/activity-logs?limit=150', reqConfig),
+                    apiClient.get('/api/superadmin/activity-logs?page=1&limit=10', reqConfig),
                     apiClient.get('/api/superadmin/roles', reqConfig).catch(() => ({ data: { data: [] } })),
                     apiClient
                         .get('/api/superadmin/permissions', reqConfig)
@@ -233,7 +245,15 @@ export default function SuperAdminPanel({ currentUser }) {
             if (ovRes.data?.data) setOverview(ovRes.data.data);
             setInvitations(invRes.data?.data || []);
             setProjects(prjRes.data?.data || []);
-            setLogs(logRes.data?.data || []);
+            const fetchedLogs = logRes.data?.data || [];
+            setLogs(fetchedLogs);
+            setLogPage(Number(logRes.data?.currentPage || 1));
+            setLogPagination({
+                total: Number(logRes.data?.total ?? fetchedLogs.length),
+                currentPage: Number(logRes.data?.currentPage || 1),
+                totalPages: Number(logRes.data?.totalPages || 1),
+                limit: Number(logRes.data?.limit || 10),
+            });
             setRoles(rolesRes.data?.data || []);
             if (permRes.data?.data) setPermData(permRes.data.data);
 
@@ -285,6 +305,31 @@ export default function SuperAdminPanel({ currentUser }) {
             controller.abort();
         };
     }, [loadUsers]);
+
+    useEffect(() => {
+        if (skipInitialLogsEffectRef.current) {
+            skipInitialLogsEffectRef.current = false;
+            return undefined;
+        }
+        const controller = new AbortController();
+        apiClient
+            .get(`/api/superadmin/activity-logs?page=${logPage}&limit=${logLimit}`, {
+                signal: controller.signal,
+            })
+            .then((res) => {
+                if (controller.signal.aborted) return;
+                const fetched = res.data?.data || [];
+                setLogs(fetched);
+                setLogPagination({
+                    total: Number(res.data?.total ?? fetched.length),
+                    currentPage: Number(res.data?.currentPage || logPage),
+                    totalPages: Number(res.data?.totalPages || 1),
+                    limit: Number(res.data?.limit || logLimit),
+                });
+            })
+            .catch(() => {});
+        return () => controller.abort();
+    }, [logPage, logLimit]);
 
     const handleLogout = () => {
         requestLogout();
@@ -440,6 +485,16 @@ export default function SuperAdminPanel({ currentUser }) {
         if (mosProjectFilter === 'ALL') return list;
         return list.filter((m) => String(m.proyek_id) === String(mosProjectFilter));
     }, [overview, mosProjectFilter]);
+
+    const invPagination = useTablePagination(filteredInvitations, {
+        resetKey: invitationStatusFilter,
+    });
+    const rolesPagination = useTablePagination(roles);
+    const permPagination = useTablePagination(permData.catalog || []);
+    const projectsPagination = useTablePagination(projects);
+    const crossMosPagination = useTablePagination(filteredCrossMos, {
+        resetKey: mosProjectFilter,
+    });
 
     const handleCancelInvitationByAdmin = async (invitation) => {
         if (!confirm(`Batalkan undangan untuk ${invitation.invited_email} pada proyek "${invitation.nama_proyek}"?`)) {
@@ -757,7 +812,7 @@ export default function SuperAdminPanel({ currentUser }) {
                         </button>
                         <button
                             type="button"
-                            onClick={loadData}
+                            onClick={() => loadData()}
                             disabled={loading}
                             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer shrink-0"
                         >
@@ -1021,21 +1076,26 @@ export default function SuperAdminPanel({ currentUser }) {
                             </select>
                         </div>
 
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                    <tr>
-                                        <th className="px-3 py-3">Proyek</th>
-                                        <th className="px-3 py-3">Pengundang</th>
-                                        <th className="px-3 py-3">Penerima Undangan</th>
-                                        <th className="px-3 py-3">Role Ditawarkan</th>
-                                        <th className="px-3 py-3">Waktu & Masa Berlaku</th>
-                                        <th className="px-3 py-3">Status</th>
-                                        <th className="px-3 py-3">Aksi</th>
-                                    </tr>
-                                </thead>
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <StableTableWrapper
+                                limit={invPagination.limit}
+                                totalItems={invPagination.total}
+                                totalPages={invPagination.totalPages}
+                            >
+                                <table className="simpro-table min-w-[920px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                        <tr>
+                                            <th className="px-3 py-3 w-[16%]">Proyek</th>
+                                            <th className="px-3 py-3 w-[14%]">Pengundang</th>
+                                            <th className="px-3 py-3 w-[20%]">Penerima Undangan</th>
+                                            <th className="px-3 py-3 w-[13%]">Role Ditawarkan</th>
+                                            <th className="px-3 py-3 w-[16%]">Waktu & Masa Berlaku</th>
+                                            <th className="px-3 py-3 w-[10%]">Status</th>
+                                            <th className="px-3 py-3 w-[11%]">Aksi</th>
+                                        </tr>
+                                    </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredInvitations.map((inv) => {
+                                    {invPagination.paginatedItems.map((inv) => {
                                         const stMeta = getInvitationStatusMeta(inv.status);
                                         const isPending = inv.status === 'Pending' || inv.status === 'pending_approval';
                                         return (
@@ -1102,6 +1162,8 @@ export default function SuperAdminPanel({ currentUser }) {
                                     )}
                                 </tbody>
                             </table>
+                            </StableTableWrapper>
+                            <TablePagination {...invPagination.paginationProps} />
                         </div>
                     </div>
                 )}
@@ -1186,20 +1248,25 @@ export default function SuperAdminPanel({ currentUser }) {
                             </div>
                         </div>
 
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                    <tr>
-                                        <th className="px-3 py-3 min-w-[150px]">Nama</th>
-                                        <th className="px-4 py-3 min-w-[260px]">Email</th>
-                                        <th className="px-3 py-3">Role</th>
-                                        <th className="px-3 py-3">Posisi Pekerjaan</th>
-                                        <th className="px-3 py-3">Proyek Aktif</th>
-                                        <th className="px-3 py-3">Status</th>
-                                        <th className="px-3 py-3">Tgl Registrasi</th>
-                                        <th className="px-3 py-3 text-right">Aksi</th>
-                                    </tr>
-                                </thead>
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <StableTableWrapper
+                                limit={userLimit}
+                                totalItems={userPagination.total || users.length}
+                                totalPages={userPagination.total_pages || 1}
+                            >
+                                <table className="simpro-table min-w-[1240px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
+                                        <tr>
+                                            <th className="px-4 py-3 w-[16%]">Nama</th>
+                                            <th className="px-3 py-3 w-[18%]">Email</th>
+                                            <th className="px-3 py-3 w-[10%]">Role</th>
+                                            <th className="px-3 py-3 w-[14%]">Posisi Pekerjaan</th>
+                                            <th className="px-3 py-3 w-[14%]">Proyek Aktif</th>
+                                            <th className="px-3 py-3 w-[8%] text-center">Status</th>
+                                            <th className="px-3 py-3 w-[8%]">Tgl Registrasi</th>
+                                            <th className="px-4 py-3 w-[12%] text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                     {usersLoading && users.length === 0 ? (
                                         <tr>
@@ -1221,19 +1288,48 @@ export default function SuperAdminPanel({ currentUser }) {
                                                     : 'user';
                                             const userPos = normalizePosisiKey(u.posisi) || '';
                                             const isSelf = Number(u.id) === Number(currentUser?.id);
+                                            const initials = String(u.nama || 'U')
+                                                .trim()
+                                                .split(/\s+/)
+                                                .slice(0, 2)
+                                                .map((part) => part[0]?.toUpperCase() || '')
+                                                .join('');
+                                            const memberships = Array.isArray(u.memberships)
+                                                ? u.memberships
+                                                : [];
+                                            const membershipTooltip = memberships
+                                                .map((m) => `${m.nama_proyek} (${m.role_code})`)
+                                                .join(', ');
                                             return (
-                                                <tr key={u.id} className="hover:bg-slate-900/40 transition-colors">
-                                                    <td className="px-3 py-3 font-medium text-white">
-                                                        <div>{u.nama}</div>
-                                                        {isSelf && (
-                                                            <span className="text-[10px] text-amber-400 font-semibold">
-                                                                (Akun Anda)
-                                                            </span>
-                                                        )}
+                                                <tr key={u.id} className="hover:bg-slate-900/45 transition-colors">
+                                                    <td className="px-4 py-2.5 font-medium text-white">
+                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                            <div
+                                                                aria-hidden="true"
+                                                                className="w-7 h-7 rounded-full bg-blue-600/20 border border-blue-500/35 text-blue-300 text-[11px] font-bold flex items-center justify-center shrink-0"
+                                                            >
+                                                                {initials || 'U'}
+                                                            </div>
+                                                            <div className="min-w-0 flex-1">
+                                                                <div className="text-xs font-semibold text-white break-words">
+                                                                    {u.nama}
+                                                                </div>
+                                                                {isSelf && (
+                                                                    <span className="inline-block text-[10px] text-amber-400 font-semibold leading-tight">
+                                                                        Akun Anda
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </div>
                                                     </td>
-                                                    <td className="px-4 py-3 min-w-[260px] whitespace-nowrap text-slate-200">{u.email}</td>
-                                                    <td className="px-3 py-3">
+                                                    <td className="px-3 py-2.5 text-slate-300">
+                                                        <div className="break-all">
+                                                            {u.email}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3 py-2.5">
                                                         <select
+                                                            aria-label={`Role ${u.nama}`}
                                                             value={sysRole}
                                                             onChange={(e) =>
                                                                 handleUserRoleChange(
@@ -1243,19 +1339,22 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                     undefined
                                                                 )
                                                             }
-                                                            className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                            className="w-full h-7 bg-[#131c2e] border border-slate-700 rounded-lg px-2 text-xs text-white focus:border-blue-500 outline-none"
                                                         >
                                                             <option value="user">user</option>
                                                             <option value="super_admin">super_admin</option>
                                                         </select>
                                                     </td>
-                                                    <td className="px-3 py-3">
+                                                    <td className="px-3 py-2.5">
                                                         {sysRole === 'super_admin' ? (
-                                                            <span className="text-[11px] italic text-slate-500">
-                                                                Tidak diperlukan (super_admin)
+                                                            <span
+                                                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800/70 border border-slate-700/70 text-[11px] text-slate-400 break-words"
+                                                            >
+                                                                Akses Sistem
                                                             </span>
                                                         ) : (
                                                             <select
+                                                                aria-label={`Posisi ${u.nama}`}
                                                                 value={userPos}
                                                                 onChange={(e) =>
                                                                     handleUserRoleChange(
@@ -1265,33 +1364,32 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                         undefined
                                                                     )
                                                                 }
-                                                                className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                                className="w-full h-7 bg-[#131c2e] border border-slate-700 rounded-lg px-2 text-xs text-white focus:border-blue-500 outline-none"
                                                             >
                                                                 <option value="">Belum Ditentukan</option>
                                                                 {posisiSelectOptions.map((opt) => (
                                                                     <option key={opt.code} value={opt.code}>
-                                                                        {opt.label} ({opt.code})
+                                                                        {opt.label}
                                                                     </option>
                                                                 ))}
                                                             </select>
                                                         )}
                                                     </td>
-                                                    <td className="px-3 py-3">
-                                                        <div className="flex flex-wrap gap-1.5 items-center">
-                                                            {(u.memberships || []).length > 0 ? (
-                                                                u.memberships.map((m) => (
+                                                    <td className="px-3 py-2.5">
+                                                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                            {memberships.length > 0 ? (
+                                                                memberships.map((m, mIdx) => (
                                                                     <span
-                                                                        key={`${u.id}-${m.project_id}`}
-                                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200"
+                                                                        key={`${u.id}-proj-${m.project_id || mIdx}`}
+                                                                        className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200 break-words"
                                                                     >
-                                                                        <span>{m.nama_proyek}</span>
-                                                                        <span className="text-blue-400 font-semibold">
-                                                                            ({m.role_code})
-                                                                        </span>
+                                                                        {m.nama_proyek}
                                                                     </span>
                                                                 ))
                                                             ) : (
-                                                                <span className="text-slate-500">Belum tergabung</span>
+                                                                <span className="text-[11px] text-slate-500">
+                                                                    Belum ada
+                                                                </span>
                                                             )}
                                                             <button
                                                                 type="button"
@@ -1300,15 +1398,15 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                     setAssignProjectId(projects[0]?.id ? String(projects[0].id) : '');
                                                                     setAssignRoleCode(normalizePosisiKey(u.posisi) || 'staff_proyek');
                                                                 }}
-                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] cursor-pointer"
+                                                                className="ml-auto inline-flex items-center gap-1 px-2 h-6 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] font-medium cursor-pointer shrink-0"
                                                                 title="Tetapkan proyek dan role pengguna"
                                                             >
                                                                 <UserPlus className="w-3 h-3" />
-                                                                <span>Atur Proyek</span>
+                                                                <span>Atur</span>
                                                             </button>
                                                         </div>
                                                     </td>
-                                                    <td className="px-3 py-3">
+                                                    <td className="px-3 py-2.5 text-center">
                                                         <button
                                                             type="button"
                                                             onClick={() =>
@@ -1319,23 +1417,23 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                     !u.is_active
                                                                 )
                                                             }
-                                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${u.is_active
-                                                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                                                    : 'bg-rose-500/15 text-rose-300'
+                                                            className={`inline-flex items-center justify-center min-w-[72px] h-6 px-2.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${u.is_active
+                                                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 hover:bg-emerald-500/25'
+                                                                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/25 hover:bg-rose-500/25'
                                                                 }`}
                                                         >
                                                             {u.is_active ? 'Aktif' : 'Nonaktif'}
                                                         </button>
                                                     </td>
-                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-400">
+                                                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-400">
                                                         {formatDateId(u.created_at)}
                                                     </td>
-                                                    <td className="px-3 py-3 text-right">
+                                                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
                                                         <div className="inline-flex items-center justify-end gap-1.5">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => openEditUserModal(u)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
                                                                 title="Edit data pengguna"
                                                             >
                                                                 <Edit3 className="w-3.5 h-3.5" />
@@ -1345,7 +1443,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                 type="button"
                                                                 disabled={isSelf}
                                                                 onClick={() => openDeleteUserModal(u)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                                                                 title={isSelf ? 'Tidak dapat menghapus akun sendiri' : 'Hapus akun pengguna'}
                                                             >
                                                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1359,51 +1457,19 @@ export default function SuperAdminPanel({ currentUser }) {
                                     )}
                                 </tbody>
                             </table>
+                            </StableTableWrapper>
 
-                            {/* Pagination Bar */}
-                            <div className="px-4 py-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-                                <div className="flex items-center gap-2">
-                                    <span>
-                                        Total <strong className="text-white">{userPagination.total || 0}</strong> akun
-                                        {' · '}Halaman <strong className="text-white">{userPagination.page || 1}</strong> dari{' '}
-                                        <strong className="text-white">{userPagination.total_pages || 1}</strong>
-                                    </span>
-                                    <select
-                                        value={userLimit}
-                                        onChange={(e) => {
-                                            setUserLimit(Number(e.target.value));
-                                            setUserPage(1);
-                                        }}
-                                        className="bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
-                                    >
-                                        <option value={10}>10 / hal</option>
-                                        <option value={20}>20 / hal</option>
-                                        <option value={50}>50 / hal</option>
-                                    </select>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                    <button
-                                        type="button"
-                                        disabled={userPage <= 1 || usersLoading}
-                                        onClick={() => setUserPage((p) => Math.max(p - 1, 1))}
-                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                                    >
-                                        <ChevronLeft className="w-3.5 h-3.5" />
-                                        <span>Sebelumnya</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        disabled={userPage >= (userPagination.total_pages || 1) || usersLoading}
-                                        onClick={() =>
-                                            setUserPage((p) => Math.min(p + 1, userPagination.total_pages || 1))
-                                        }
-                                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                                    >
-                                        <span>Berikutnya</span>
-                                        <ChevronRight className="w-3.5 h-3.5" />
-                                    </button>
-                                </div>
-                            </div>
+                            <TablePagination
+                                currentPage={userPagination.page || userPage}
+                                totalPages={userPagination.total_pages || 1}
+                                totalItems={userPagination.total || 0}
+                                limit={userLimit}
+                                onPageChange={(nextPage) => setUserPage(nextPage)}
+                                onLimitChange={(nextLimit) => {
+                                    setUserLimit(nextLimit);
+                                    setUserPage(1);
+                                }}
+                            />
                         </div>
                     </div>
                 )}
@@ -1491,19 +1557,24 @@ export default function SuperAdminPanel({ currentUser }) {
                             )}
                         </form>
 
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                    <tr>
-                                        <th className="px-3 py-3">Nama Role</th>
-                                        <th className="px-3 py-3">Deskripsi</th>
-                                        <th className="px-3 py-3">Relasi Aktif</th>
-                                        <th className="px-3 py-3">Status</th>
-                                        <th className="px-3 py-3">Aksi</th>
-                                    </tr>
-                                </thead>
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <StableTableWrapper
+                                limit={rolesPagination.limit}
+                                totalItems={rolesPagination.total}
+                                totalPages={rolesPagination.totalPages}
+                            >
+                                <table className="simpro-table min-w-[900px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
+                                        <tr>
+                                            <th className="px-4 py-3 w-[23%]">Nama Role / Posisi</th>
+                                            <th className="px-3 py-3 w-[32%]">Deskripsi</th>
+                                            <th className="px-3 py-3 w-[16%]">Relasi Aktif</th>
+                                            <th className="px-3 py-3 w-[11%] text-center">Status</th>
+                                            <th className="px-4 py-3 w-[18%] text-right">Aksi</th>
+                                        </tr>
+                                    </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {roles.map((r) => {
+                                    {rolesPagination.paginatedItems.map((r) => {
                                         const isEditing = editingRoleId === r.id;
                                         const isActive = r.is_active !== 0 && r.is_active !== false;
                                         const isProtected = Boolean(r.is_system);
@@ -1512,8 +1583,8 @@ export default function SuperAdminPanel({ currentUser }) {
                                             Number(r.users_count || 0);
 
                                         return (
-                                            <tr key={r.id}>
-                                                <td className="px-3 py-3 font-medium text-white">
+                                            <tr key={r.id} className="hover:bg-slate-900/45 transition-colors">
+                                                <td className="px-4 py-2.5 font-medium text-white">
                                                     {isEditing && !isProtected ? (
                                                         <input
                                                             type="text"
@@ -1524,21 +1595,23 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                     role_name: e.target.value,
                                                                 }))
                                                             }
-                                                            className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                            className="w-full h-7 bg-[#131c2e] border border-slate-700 rounded-lg px-2 text-xs text-white focus:border-blue-500 outline-none"
                                                         />
                                                     ) : (
-                                                        <div className="flex items-center gap-2">
-                                                            <span>{r.role_name}</span>
+                                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                                            <span className="font-semibold text-white break-words">
+                                                                {r.role_name}
+                                                            </span>
                                                             {isProtected && (
-                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
                                                                     <Lock className="w-2.5 h-2.5" />
-                                                                    <span>Role Inti</span>
+                                                                    <span>Inti</span>
                                                                 </span>
                                                             )}
                                                         </div>
                                                     )}
                                                 </td>
-                                                <td className="px-3 py-3">
+                                                <td className="px-3 py-2.5 text-slate-300">
                                                     {isEditing ? (
                                                         <div className="space-y-2">
                                                             <input
@@ -1550,7 +1623,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                         description: e.target.value,
                                                                     }))
                                                                 }
-                                                                className="w-full bg-[#131c2e] border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"
+                                                                className="w-full h-7 bg-[#131c2e] border border-slate-700 rounded-lg px-2 text-xs text-white focus:border-blue-500 outline-none"
                                                             />
                                                             {r.role_name.toLowerCase() !== 'superadmin' &&
                                                                 (permData.catalog || []).length > 0 && (
@@ -1575,21 +1648,29 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                                         }))
                                                                                     }
                                                                                 />
-                                                                                <span>{perm.label}</span>
+                                                                                <span className="break-words">{perm.label}</span>
                                                                             </label>
                                                                         ))}
                                                                     </div>
                                                                 )}
                                                         </div>
                                                     ) : (
-                                                        r.description || '-'
+                                                        <div className="text-slate-300 break-words">
+                                                            {r.description || '-'}
+                                                        </div>
                                                     )}
                                                 </td>
-                                                <td className="px-3 py-3 whitespace-nowrap text-[11px] text-slate-400">
-                                                    {Number(r.active_members_count || 0)} anggota ·{' '}
-                                                    {Number(r.users_count || 0)} akun
+                                                <td className="px-3 py-2.5 whitespace-nowrap text-[11px] text-slate-400">
+                                                    <span className="text-slate-200 font-semibold">
+                                                        {Number(r.active_members_count || 0)}
+                                                    </span>{' '}
+                                                    anggota ·{' '}
+                                                    <span className="text-slate-200 font-semibold">
+                                                        {Number(r.users_count || 0)}
+                                                    </span>{' '}
+                                                    akun
                                                 </td>
-                                                <td className="px-3 py-3">
+                                                <td className="px-3 py-2.5 text-center">
                                                     {isEditing && !isProtected ? (
                                                         <label className="inline-flex items-center gap-1.5 text-xs">
                                                             <input
@@ -1606,22 +1687,22 @@ export default function SuperAdminPanel({ currentUser }) {
                                                         </label>
                                                     ) : (
                                                         <span
-                                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${isActive
-                                                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                                                    : 'bg-rose-500/15 text-rose-300'
+                                                            className={`inline-flex items-center justify-center min-w-[72px] h-6 px-2.5 rounded-md text-[11px] font-semibold ${isActive
+                                                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                                                                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/25'
                                                                 }`}
                                                         >
                                                             {isActive ? 'Aktif' : 'Nonaktif'}
                                                         </span>
                                                     )}
                                                 </td>
-                                                <td className="px-3 py-3">
+                                                <td className="px-4 py-2.5 text-right whitespace-nowrap">
                                                     {isEditing ? (
-                                                        <div className="flex items-center gap-1.5">
+                                                        <div className="inline-flex items-center justify-end gap-1.5">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => handleSaveRole(r.id)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer transition-colors"
                                                             >
                                                                 <Save className="w-3.5 h-3.5" />
                                                                 <span>Simpan</span>
@@ -1629,17 +1710,17 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             <button
                                                                 type="button"
                                                                 onClick={cancelEditRole}
-                                                                className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 cursor-pointer"
+                                                                className="inline-flex items-center h-7 px-2.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
                                                             >
                                                                 Batal
                                                             </button>
                                                         </div>
                                                     ) : (
-                                                        <div className="flex items-center gap-1.5">
+                                                        <div className="inline-flex items-center justify-end gap-1.5">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startEditRole(r)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-medium cursor-pointer"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium cursor-pointer transition-colors"
                                                             >
                                                                 <Edit3 className="w-3.5 h-3.5" />
                                                                 <span>Edit</span>
@@ -1657,7 +1738,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                 onClick={() =>
                                                                     handleDeleteRole(r.id, r.role_name)
                                                                 }
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-300 font-medium cursor-pointer"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors"
                                                             >
                                                                 <Trash2 className="w-3.5 h-3.5" />
                                                                 <span>Hapus</span>
@@ -1677,26 +1758,33 @@ export default function SuperAdminPanel({ currentUser }) {
                                     )}
                                 </tbody>
                             </table>
+                            </StableTableWrapper>
+                            <TablePagination {...rolesPagination.paginationProps} />
                         </div>
                     </div>
                 )}
 
                 {/* TAB 5: PERMISSION MANAGEMENT */}
                 {activeTab === 'permissions' && (
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-4 overflow-x-auto">
-                        <div>
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="p-5 border-b border-slate-800">
                             <h2 className="text-sm font-semibold text-white">
                                 Matriks Hak Akses (Role & Permission Management)
                             </h2>
-                            <p className="text-xs text-slate-400">
+                            <p className="text-xs text-slate-400 mt-1">
                                 Atur izin operasional setiap role proyek. SuperAdmin selalu memiliki seluruh hak akses tingkat sistem.
                             </p>
                         </div>
 
-                        <table className="w-full text-left text-xs text-slate-300 border-collapse">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={permPagination.limit}
+                            totalItems={permPagination.total}
+                            totalPages={permPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[900px] text-left text-xs text-slate-300 border-collapse">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                 <tr>
-                                    <th className="px-3 py-3">Modul / Hak Akses</th>
+                                    <th className="px-4 py-3 w-[28%]">Modul / Hak Akses</th>
                                     {(permData.roles || []).map((roleName) => (
                                         <th key={roleName} className="px-3 py-3 text-center">
                                             {roleName}
@@ -1705,11 +1793,13 @@ export default function SuperAdminPanel({ currentUser }) {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {(permData.catalog || []).map((perm) => (
-                                    <tr key={perm.key} className="hover:bg-slate-900/40">
-                                        <td className="px-3 py-3">
-                                            <div className="font-medium text-white">{perm.label}</div>
-                                            <div className="text-[11px] font-mono text-slate-500">
+                                {(permPagination.paginatedItems || []).map((perm) => (
+                                    <tr key={perm.key} className="hover:bg-slate-900/45 transition-colors">
+                                        <td className="px-4 py-2.5">
+                                            <div className="font-medium text-white break-words">
+                                                {perm.label}
+                                            </div>
+                                            <div className="text-[11px] font-mono text-slate-500 break-words">
                                                 {perm.group} · {perm.key}
                                             </div>
                                         </td>
@@ -1765,6 +1855,8 @@ export default function SuperAdminPanel({ currentUser }) {
                                 </tr>
                             </tfoot>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...permPagination.paginationProps} />
                     </div>
                 )}
 
@@ -1886,20 +1978,25 @@ export default function SuperAdminPanel({ currentUser }) {
 
                 {/* TAB 7: SELURUH PROYEK */}
                 {activeTab === 'projects' && (
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={projectsPagination.limit}
+                            totalItems={projectsPagination.total}
+                            totalPages={projectsPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[820px] text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-3 py-3">Nama Proyek</th>
-                                    <th className="px-3 py-3">Lokasi</th>
-                                    <th className="px-3 py-3">Status</th>
-                                    <th className="px-3 py-3">Progres</th>
-                                    <th className="px-3 py-3">Bangunan</th>
-                                    <th className="px-3 py-3">Anggota Aktif</th>
+                                    <th className="px-3 py-3 w-[26%]">Nama Proyek</th>
+                                    <th className="px-3 py-3 w-[22%]">Lokasi</th>
+                                    <th className="px-3 py-3 w-[14%]">Status</th>
+                                    <th className="px-3 py-3 w-[14%]">Progres</th>
+                                    <th className="px-3 py-3 w-[12%]">Bangunan</th>
+                                    <th className="px-3 py-3 w-[12%]">Anggota Aktif</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {projects.map((p) => (
+                                {projectsPagination.paginatedItems.map((p) => (
                                     <tr key={p.id}>
                                         <td className="px-3 py-3 font-medium text-white">{p.nama_proyek}</td>
                                         <td className="px-3 py-3">{p.lokasi || '-'}</td>
@@ -1913,6 +2010,8 @@ export default function SuperAdminPanel({ currentUser }) {
                                 ))}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...projectsPagination.paginationProps} />
                     </div>
                 )}
 
@@ -1929,7 +2028,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                 className="bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
                             >
                                 <option value="ALL">Semua Proyek</option>
-                                {projects.map((p) => (
+                                {projectsPagination.paginatedItems.map((p) => (
                                     <option key={p.id} value={p.id}>
                                         {p.nama_proyek}
                                     </option>
@@ -1937,21 +2036,26 @@ export default function SuperAdminPanel({ currentUser }) {
                             </select>
                         </div>
 
-                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                    <tr>
-                                        <th className="px-3 py-3">Proyek</th>
-                                        <th className="px-3 py-3">Kode</th>
-                                        <th className="px-3 py-3">Nama Material</th>
-                                        <th className="px-3 py-3">Masuk</th>
-                                        <th className="px-3 py-3">Terpakai</th>
-                                        <th className="px-3 py-3">Sisa</th>
-                                        <th className="px-3 py-3">Satuan</th>
-                                    </tr>
-                                </thead>
+                        <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                            <StableTableWrapper
+                                limit={crossMosPagination.limit}
+                                totalItems={crossMosPagination.total}
+                                totalPages={crossMosPagination.totalPages}
+                            >
+                                <table className="simpro-table min-w-[840px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                                        <tr>
+                                            <th className="px-3 py-3 w-[20%]">Proyek</th>
+                                            <th className="px-3 py-3 w-[12%]">Kode</th>
+                                            <th className="px-3 py-3 w-[26%]">Nama Material</th>
+                                            <th className="px-3 py-3 w-[11%]">Masuk</th>
+                                            <th className="px-3 py-3 w-[11%]">Terpakai</th>
+                                            <th className="px-3 py-3 w-[11%]">Sisa</th>
+                                            <th className="px-3 py-3 w-[9%]">Satuan</th>
+                                        </tr>
+                                    </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredCrossMos.map((m) => {
+                                    {crossMosPagination.paginatedItems.map((m) => {
                                         const masuk = Number(m.jumlah_masuk || 0);
                                         const terpakai = Number(m.jumlah_terpakai || 0);
                                         const sisa = Number((masuk - terpakai).toFixed(2));
@@ -1986,21 +2090,28 @@ export default function SuperAdminPanel({ currentUser }) {
                                     )}
                                 </tbody>
                             </table>
+                            </StableTableWrapper>
+                            <TablePagination {...crossMosPagination.paginationProps} />
                         </div>
                     </div>
                 )}
 
                 {/* TAB 9: SYSTEM ANALYTICS & AUDIT LOG */}
                 {activeTab === 'logs' && (
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={logLimit}
+                            totalItems={logPagination.total || logs.length}
+                            totalPages={logPagination.totalPages || 1}
+                        >
+                        <table className="simpro-table min-w-[900px] text-left text-xs text-slate-300">
                             <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
                                 <tr>
-                                    <th className="px-3 py-3">Waktu</th>
-                                    <th className="px-3 py-3">Aktor</th>
-                                    <th className="px-3 py-3">Aktivitas</th>
-                                    <th className="px-3 py-3">Proyek</th>
-                                    <th className="px-3 py-3">Informasi Detail</th>
+                                    <th className="px-3 py-3 w-[16%]">Waktu</th>
+                                    <th className="px-3 py-3 w-[18%]">Aktor</th>
+                                    <th className="px-3 py-3 w-[18%]">Aktivitas</th>
+                                    <th className="px-3 py-3 w-[16%]">Proyek</th>
+                                    <th className="px-3 py-3 w-[32%]">Informasi Detail</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
@@ -2065,6 +2176,18 @@ export default function SuperAdminPanel({ currentUser }) {
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination
+                            currentPage={logPagination.currentPage || logPage}
+                            totalPages={logPagination.totalPages || 1}
+                            totalItems={logPagination.total || logs.length}
+                            limit={logLimit}
+                            onPageChange={(nextPage) => setLogPage(nextPage)}
+                            onLimitChange={(nextLimit) => {
+                                setLogLimit(nextLimit);
+                                setLogPage(1);
+                            }}
+                        />
                     </div>
                 )}
 
@@ -2197,7 +2320,7 @@ export default function SuperAdminPanel({ currentUser }) {
                                     className="w-full bg-[#131c2e] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
                                 >
                                     <option value="">-- Pilih Proyek --</option>
-                                    {projects.map((p) => (
+                                    {projectsPagination.paginatedItems.map((p) => (
                                         <option key={p.id} value={p.id}>
                                             {p.nama_proyek}
                                         </option>

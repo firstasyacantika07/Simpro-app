@@ -21,8 +21,6 @@ import {
     Activity,
     Eye,
     BarChart3,
-    ChevronLeft,
-    ChevronRight,
     AlertTriangle,
 } from 'lucide-react';
 import {
@@ -43,6 +41,9 @@ import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
 import MaterialAutocompleteInput from '../../components/MaterialAutocompleteInput';
 import { useToast } from '../../context/toastContext';
+import TablePagination from '../../components/TablePagination';
+import StableTableWrapper from '../../components/StableTableWrapper';
+import useTablePagination from '../../hooks/useTablePagination';
 
 function formatTodayDate() {
     return new Date().toISOString().slice(0, 10);
@@ -62,6 +63,24 @@ function createLineItem() {
         satuan: 'Unit',
         jumlah_material: '',
     };
+}
+
+function formatMosDate(raw) {
+    const iso = String(raw || '').slice(0, 10);
+    if (!iso || iso === '-') return '-';
+    const dt = new Date(`${iso}T00:00:00`);
+    if (Number.isNaN(dt.getTime())) return iso;
+    return dt.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+    });
+}
+
+function formatMosQty(value) {
+    const num = Number(value || 0);
+    if (!Number.isFinite(num)) return '0';
+    return num.toLocaleString('id-ID', { maximumFractionDigits: 2 });
 }
 
 function normalizeSectionKey(rawSection = 'overview') {
@@ -146,6 +165,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         projectId ? String(projectId) : 'all'
     );
     const [kmPage, setKmPage] = useState(1);
+    const [kmLimit, setKmLimit] = useState(10);
     const [kmRecapRows, setKmRecapRows] = useState([]);
     const [kmRecapPagination, setKmRecapPagination] = useState({
         page: 1,
@@ -208,7 +228,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 baseParams.set('q', kmSearch);
             }
             baseParams.set('page', String(kmPage));
-            baseParams.set('limit', '10');
+            baseParams.set('limit', String(kmLimit));
 
             if (kmViewMode === 'recap') {
                 const res = await apiClient.get(
@@ -251,7 +271,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 setKmLoading(false);
             }
         }
-    }, [activeSection, kmViewMode, kmProjectFilter, kmSearch, kmPage, notifyApiError]);
+    }, [activeSection, kmViewMode, kmProjectFilter, kmSearch, kmPage, kmLimit, notifyApiError]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -669,6 +689,20 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         return Array.from(unitMap.values());
     }, [filteredRecapRows]);
 
+    const overviewMosPagination = useTablePagination(enrichedMos, {
+        resetKey: `${projectId}`,
+    });
+    const historyFilterKey = `${projectId}-${searchMaterialQuery}-${supplierFilter}-${dateFrom}-${dateTo}`;
+    const historyRecapPagination = useTablePagination(filteredRecapRows, {
+        resetKey: historyFilterKey,
+    });
+    const mosRecapPagination = useTablePagination(mosRecap, {
+        resetKey: `${projectId}`,
+    });
+    const groupModalPagination = useTablePagination(kmGroupModal.rows || [], {
+        resetKey: `${kmGroupModal.group?.key || ''}`,
+    });
+
     // Ringkasan & grafik analitik
     const summary = useMemo(() => {
         const totalMasuk = enrichedMos.reduce((acc, r) => acc + r.masuk_num, 0);
@@ -739,6 +773,10 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             );
         });
     }, [enrichedMos, searchMaterialQuery, supplierFilter, dateFrom, dateTo]);
+
+    const historyTxPagination = useTablePagination(filteredHistory, {
+        resetKey: historyFilterKey,
+    });
 
     const addLineItem = () => {
         setLineItems((prev) => [...prev, createLineItem()]);
@@ -1009,7 +1047,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                         </div>
                         <button
                             type="button"
-                            onClick={loadLogistikData}
+                            onClick={() => loadLogistikData()}
                             disabled={loading}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs text-slate-200 cursor-pointer"
                         >
@@ -1164,32 +1202,52 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 {enrichedMos.length} catatan
                             </span>
                         </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={overviewMosPagination.limit}
+                            totalItems={overviewMosPagination.total}
+                            totalPages={overviewMosPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[820px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Tanggal</th>
-                                        <th className="px-4 py-3">Material</th>
-                                        <th className="px-4 py-3">Supplier</th>
-                                        <th className="px-4 py-3">Surat Jalan</th>
-                                        <th className="px-4 py-3">Jumlah</th>
+                                        <th className="px-4 py-3 w-[14%]">Tanggal</th>
+                                        <th className="px-4 py-3 w-[30%]">Material</th>
+                                        <th className="px-4 py-3 w-[22%]">Supplier</th>
+                                        <th className="px-4 py-3 w-[17%]">Surat Jalan</th>
+                                        <th className="px-4 py-3 w-[17%] text-right">Jumlah</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {enrichedMos.slice(0, 8).map((row) => (
-                                        <tr key={row.id}>
-                                            <td className="px-4 py-3 whitespace-nowrap">
-                                                {row.tanggal_efektif || '-'}
+                                    {overviewMosPagination.paginatedItems.map((row) => (
+                                        <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
+                                            <td
+                                                className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                title={row.tanggal_efektif || ''}
+                                            >
+                                                {formatMosDate(row.tanggal_efektif)}
                                             </td>
                                             <td className="px-4 py-3 font-medium text-white">
-                                                {row.nama_material}
+                                                <div className="break-words">
+                                                    {row.nama_material || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3">{row.nama_supplier || '-'}</td>
+                                            <td className="px-4 py-3 text-slate-300">
+                                                <div className="break-words">
+                                                    {row.nama_supplier || '-'}
+                                                </div>
+                                            </td>
                                             <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                                {row.no_surat_jalan || '-'}
+                                                <div className="break-words">
+                                                    {row.no_surat_jalan || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3 text-sky-300 font-semibold tabular-nums">
-                                                {row.masuk_num} {row.satuan || 'Unit'}
+                                            <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
+                                                <span className="text-sky-300 font-semibold">
+                                                    {formatMosQty(row.masuk_num)}
+                                                </span>{' '}
+                                                <span className="text-[11px] text-slate-400">
+                                                    {row.satuan || 'Unit'}
+                                                </span>
                                             </td>
                                         </tr>
                                     ))}
@@ -1205,7 +1263,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...overviewMosPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -1331,19 +1390,23 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 </div>
                             </div>
 
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs text-slate-300">
-                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                            <StableTableWrapper
+                                limit={kmLimit}
+                                totalItems={kmRecapPagination.total || 0}
+                                totalPages={kmRecapPagination.total_pages || 1}
+                            >
+                                <table className="simpro-table min-w-[1120px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                         <tr>
-                                            <th className="px-4 py-3 w-12">No.</th>
-                                            <th className="px-4 py-3">Nama Material</th>
-                                            <th className="px-4 py-3">Kode Material</th>
-                                            <th className="px-4 py-3">Proyek</th>
-                                            <th className="px-4 py-3">Satuan</th>
-                                            <th className="px-4 py-3 text-right">Total Jumlah Masuk</th>
-                                            <th className="px-4 py-3 text-right">Total Jumlah Terpakai</th>
-                                            <th className="px-4 py-3 text-right">Sisa Material</th>
-                                            <th className="px-4 py-3 text-right">Aksi</th>
+                                            <th className="px-4 py-3 w-[5%]">No.</th>
+                                            <th className="px-4 py-3 w-[20%]">Nama Material</th>
+                                            <th className="px-4 py-3 w-[11%]">Kode</th>
+                                            <th className="px-4 py-3 w-[15%]">Proyek</th>
+                                            <th className="px-4 py-3 w-[8%] text-center">Satuan</th>
+                                            <th className="px-4 py-3 w-[9%] text-right">Masuk</th>
+                                            <th className="px-4 py-3 w-[9%] text-right">Terpakai</th>
+                                            <th className="px-4 py-3 w-[9%] text-right">Sisa</th>
+                                            <th className="px-4 py-3 w-[14%] text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-800">
@@ -1354,40 +1417,46 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                 idx +
                                                 1;
                                             return (
-                                                <tr key={row.key || idx} className="hover:bg-[#131c2e]/60">
-                                                    <td className="px-4 py-3 text-slate-400 tabular-nums">
+                                                <tr key={row.key || idx} className="hover:bg-[#131c2e]/60 transition-colors">
+                                                    <td className="px-4 py-3 text-slate-400 tabular-nums whitespace-nowrap">
                                                         {rowNo}
                                                     </td>
                                                     <td className="px-4 py-3 font-semibold text-white">
-                                                        {row.nama_material}
+                                                        <div className="break-words">
+                                                            {row.nama_material || '-'}
+                                                        </div>
                                                     </td>
-                                                    <td className="px-4 py-3 font-mono text-cyan-300">
-                                                        {row.kode_material || '-'}
+                                                    <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                        <div className="break-words">
+                                                            {row.kode_material || '-'}
+                                                        </div>
                                                     </td>
                                                     <td className="px-4 py-3 text-slate-200">
-                                                        {row.nama_proyek}
+                                                        <div className="break-words">
+                                                            {row.nama_proyek || '-'}
+                                                        </div>
                                                     </td>
-                                                    <td className="px-4 py-3">
-                                                        <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200">
-                                                            {row.satuan}
+                                                    <td className="px-4 py-3 text-center">
+                                                        <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                            {row.satuan || 'Unit'}
                                                         </span>
                                                     </td>
-                                                    <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums">
-                                                        {Number(row.total_jumlah_masuk || 0).toLocaleString('id-ID')}
+                                                    <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(row.total_jumlah_masuk)}
                                                     </td>
-                                                    <td className="px-4 py-3 text-right text-amber-300 tabular-nums">
-                                                        {Number(row.total_jumlah_terpakai || 0).toLocaleString('id-ID')}
+                                                    <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(row.total_jumlah_terpakai)}
                                                     </td>
-                                                    <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums">
-                                                        {Number(row.total_sisa || 0).toLocaleString('id-ID')}
+                                                    <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(row.total_sisa)}
                                                     </td>
                                                     <td className="px-4 py-3 text-right">
                                                         <button
                                                             type="button"
                                                             onClick={() => openGroupTransactionsModal(row)}
-                                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-semibold cursor-pointer"
+                                                            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
                                                         >
-                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <Eye className="w-3.5 h-3.5 shrink-0" />
                                                             <span>Transaksi ({row.transaksi_count || 0})</span>
                                                         </button>
                                                     </td>
@@ -1405,37 +1474,19 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                         )}
                                     </tbody>
                                 </table>
-                            </div>
+                            </StableTableWrapper>
 
-                            {kmRecapPagination.total_pages > 1 && (
-                                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                                    <span>
-                                        Halaman {kmRecapPagination.page} dari {kmRecapPagination.total_pages} ({kmRecapPagination.total} data)
-                                    </span>
-                                    <div className="flex items-center gap-1.5">
-                                        <button
-                                            type="button"
-                                            disabled={kmRecapPagination.page <= 1}
-                                            onClick={() => setKmPage((p) => Math.max(1, p - 1))}
-                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
-                                        >
-                                            <ChevronLeft className="w-4 h-4" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={kmRecapPagination.page >= kmRecapPagination.total_pages}
-                                            onClick={() =>
-                                                setKmPage((p) =>
-                                                    Math.min(kmRecapPagination.total_pages, p + 1)
-                                                )
-                                            }
-                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
-                                        >
-                                            <ChevronRight className="w-4 h-4" />
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
+                            <TablePagination
+                                currentPage={kmRecapPagination.page || kmPage}
+                                totalPages={kmRecapPagination.total_pages || 1}
+                                totalItems={kmRecapPagination.total || 0}
+                                limit={kmLimit}
+                                onPageChange={(nextPage) => setKmPage(nextPage)}
+                                onLimitChange={(nextLimit) => {
+                                    setKmLimit(nextLimit);
+                                    setKmPage(1);
+                                }}
+                            />
                         </div>
                     )}
 
@@ -1451,88 +1502,114 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 </div>
                             </div>
 
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs text-slate-300">
-                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                            <StableTableWrapper
+                                limit={kmLimit}
+                                totalItems={kmTxPagination.total || 0}
+                                totalPages={kmTxPagination.total_pages || 1}
+                            >
+                                <table className="simpro-table min-w-[1220px] text-left text-xs text-slate-300">
+                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                         <tr>
-                                            <th className="px-4 py-3 w-14">ID</th>
-                                            <th className="px-4 py-3">Tanggal Masuk</th>
-                                            <th className="px-4 py-3">Proyek</th>
-                                            <th className="px-4 py-3">Nama Material</th>
-                                            <th className="px-4 py-3">Kode</th>
-                                            <th className="px-4 py-3 text-right">Masuk</th>
-                                            <th className="px-4 py-3 text-right">Terpakai</th>
-                                            <th className="px-4 py-3 text-right">Sisa</th>
-                                            <th className="px-4 py-3">Supplier / Surat Jalan</th>
-                                            <th className="px-4 py-3 text-right">Aksi</th>
+                                            <th className="px-3.5 py-3 w-[5%]">ID</th>
+                                            <th className="px-3.5 py-3 w-[10%]">Tanggal</th>
+                                            <th className="px-3.5 py-3 w-[13%]">Proyek</th>
+                                            <th className="px-3.5 py-3 w-[16%]">Nama Material</th>
+                                            <th className="px-3.5 py-3 w-[9%]">Kode</th>
+                                            <th className="px-3.5 py-3 w-[8%] text-right">Masuk</th>
+                                            <th className="px-3.5 py-3 w-[7%] text-right">Terpakai</th>
+                                            <th className="px-3.5 py-3 w-[7%] text-right">Sisa</th>
+                                            <th className="px-3.5 py-3 w-[11%]">Supplier / SJ</th>
+                                            <th className="px-3.5 py-3 w-[14%] text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-800">
-                                        {kmTxRows.map((tx) => (
-                                            <tr key={tx.id} className="hover:bg-[#131c2e]/60">
-                                                <td className="px-4 py-3 font-mono text-slate-400">
-                                                    #{tx.id}
-                                                </td>
-                                                <td className="px-4 py-3 tabular-nums">
-                                                    {String(
-                                                        tx.tanggal_masuk || tx.tanggal_update || '-'
-                                                    ).slice(0, 10)}
-                                                </td>
-                                                <td className="px-4 py-3 text-slate-200">
-                                                    {tx.nama_proyek}
-                                                </td>
-                                                <td className="px-4 py-3 font-semibold text-white">
-                                                    {tx.nama_material}
-                                                </td>
-                                                <td className="px-4 py-3 font-mono text-cyan-300">
-                                                    {tx.kode_material || '-'}
-                                                </td>
-                                                <td className="px-4 py-3 text-right text-sky-300 font-semibold tabular-nums">
-                                                    {Number(tx.jumlah_masuk || 0).toLocaleString('id-ID')}{' '}
-                                                    <span className="text-[11px] text-slate-400 font-normal">
-                                                        {tx.satuan}
-                                                    </span>
-                                                </td>
-                                                <td className="px-4 py-3 text-right text-amber-300 tabular-nums">
-                                                    {Number(tx.jumlah_terpakai || 0).toLocaleString('id-ID')}
-                                                </td>
-                                                <td className="px-4 py-3 text-right text-emerald-400 font-bold tabular-nums">
-                                                    {Number(tx.sisa ?? tx.jumlah ?? 0).toLocaleString('id-ID')}
-                                                </td>
-                                                <td className="px-4 py-3 text-[11px] text-slate-300">
-                                                    <div>{tx.nama_supplier || '-'}</div>
-                                                    {tx.no_surat_jalan && (
-                                                        <div className="font-mono text-slate-400">
-                                                            SJ: {tx.no_surat_jalan}
+                                        {kmTxRows.map((tx) => {
+                                            const rawDate = String(
+                                                tx.tanggal_masuk || tx.tanggal_update || ''
+                                            ).slice(0, 10);
+                                            const supplierTitle = [
+                                                tx.nama_supplier || '-',
+                                                tx.no_surat_jalan ? `SJ: ${tx.no_surat_jalan}` : '',
+                                            ]
+                                                .filter(Boolean)
+                                                .join(' · ');
+                                            return (
+                                                <tr key={tx.id} className="hover:bg-[#131c2e]/60 transition-colors">
+                                                    <td className="px-3.5 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                                        #{tx.id}
+                                                    </td>
+                                                    <td
+                                                        className="px-3.5 py-3 tabular-nums whitespace-nowrap text-slate-300"
+                                                        title={rawDate}
+                                                    >
+                                                        {formatMosDate(rawDate)}
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-slate-200">
+                                                        <div className="break-words">
+                                                            {tx.nama_proyek || '-'}
                                                         </div>
-                                                    )}
-                                                </td>
-                                                <td className="px-4 py-3 text-right">
-                                                    <PermissionGuard permission="mos.manage">
-                                                        <div className="inline-flex items-center gap-1.5">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleOpenKmEdit(tx)}
-                                                                title="Edit Data Material Ini"
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold cursor-pointer"
-                                                            >
-                                                                <Pencil className="w-3 h-3" />
-                                                                <span>Edit</span>
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setKmDeleteTx(tx)}
-                                                                title="Hapus Data Material Ini"
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold cursor-pointer"
-                                                            >
-                                                                <Trash2 className="w-3 h-3" />
-                                                                <span>Hapus</span>
-                                                            </button>
+                                                    </td>
+                                                    <td className="px-3.5 py-3 font-semibold text-white">
+                                                        <div className="break-words">
+                                                            {tx.nama_material || '-'}
                                                         </div>
-                                                    </PermissionGuard>
-                                                </td>
-                                            </tr>
-                                        ))}
+                                                    </td>
+                                                    <td className="px-3.5 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                        <div className="break-words">
+                                                            {tx.kode_material || '-'}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-right whitespace-nowrap tabular-nums">
+                                                        <span className="text-sky-300 font-semibold">
+                                                            {formatMosQty(tx.jumlah_masuk)}
+                                                        </span>{' '}
+                                                        <span className="text-[10px] text-slate-400 font-normal">
+                                                            {tx.satuan || 'Unit'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(tx.jumlah_terpakai)}
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-right text-emerald-400 font-bold tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(tx.sisa ?? tx.jumlah ?? 0)}
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-[11px] text-slate-300">
+                                                        <div className="break-words">
+                                                            {tx.nama_supplier || '-'}
+                                                        </div>
+                                                        {tx.no_surat_jalan && (
+                                                            <div className="font-mono text-[10px] text-slate-400 break-words">
+                                                                SJ: {tx.no_surat_jalan}
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-3.5 py-3 text-right">
+                                                        <PermissionGuard permission="mos.manage">
+                                                            <div className="inline-flex items-center justify-end gap-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleOpenKmEdit(tx)}
+                                                                    title="Edit Data Material Ini"
+                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                >
+                                                                    <Pencil className="w-3 h-3 shrink-0" />
+                                                                    <span>Edit</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setKmDeleteTx(tx)}
+                                                                    title="Hapus Data Material Ini"
+                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                >
+                                                                    <Trash2 className="w-3 h-3 shrink-0" />
+                                                                    <span>Hapus</span>
+                                                                </button>
+                                                            </div>
+                                                        </PermissionGuard>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
                                         {kmTxRows.length === 0 && (
                                             <tr>
                                                 <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
@@ -1544,37 +1621,19 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                         )}
                                     </tbody>
                                 </table>
-                            </div>
+                            </StableTableWrapper>
 
-                            {kmTxPagination.total_pages > 1 && (
-                                <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                                    <span>
-                                        Halaman {kmTxPagination.page} dari {kmTxPagination.total_pages} ({kmTxPagination.total} transaksi)
-                                    </span>
-                                    <div className="flex items-center gap-1.5">
-                                        <button
-                                            type="button"
-                                            disabled={kmTxPagination.page <= 1}
-                                            onClick={() => setKmPage((p) => Math.max(1, p - 1))}
-                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
-                                        >
-                                            <ChevronLeft className="w-4 h-4" />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={kmTxPagination.page >= kmTxPagination.total_pages}
-                                            onClick={() =>
-                                                setKmPage((p) =>
-                                                    Math.min(kmTxPagination.total_pages, p + 1)
-                                                )
-                                            }
-                                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white cursor-pointer"
-                                        >
-                                            <ChevronRight className="w-4 h-4" />
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
+                            <TablePagination
+                                currentPage={kmTxPagination.page || kmPage}
+                                totalPages={kmTxPagination.total_pages || 1}
+                                totalItems={kmTxPagination.total || 0}
+                                limit={kmLimit}
+                                onPageChange={(nextPage) => setKmPage(nextPage)}
+                                onLimitChange={(nextLimit) => {
+                                    setKmLimit(nextLimit);
+                                    setKmPage(1);
+                                }}
+                            />
                         </div>
                     )}
                 </div>
@@ -1929,45 +1988,51 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                             </span>
                         </div>
 
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={historyRecapPagination.limit}
+                            totalItems={historyRecapPagination.total}
+                            totalPages={historyRecapPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[860px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Kode</th>
-                                        <th className="px-4 py-3">Nama Material</th>
-                                        <th className="px-4 py-3">Transaksi</th>
-                                        <th className="px-4 py-3">Total Masuk</th>
-                                        <th className="px-4 py-3">Total Terpakai</th>
-                                        <th className="px-4 py-3">Total Sisa</th>
-                                        <th className="px-4 py-3">Satuan</th>
+                                        <th className="px-4 py-3 w-[12%]">Kode</th>
+                                        <th className="px-4 py-3 w-[28%]">Nama Material</th>
+                                        <th className="px-4 py-3 w-[11%] text-center">Transaksi</th>
+                                        <th className="px-4 py-3 w-[13%] text-right">Total Masuk</th>
+                                        <th className="px-4 py-3 w-[13%] text-right">Total Terpakai</th>
+                                        <th className="px-4 py-3 w-[13%] text-right">Total Sisa</th>
+                                        <th className="px-4 py-3 w-[10%] text-center">Satuan</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredRecapRows.map((m) => (
-                                        <tr key={m.key} className="hover:bg-slate-900/40">
-                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                                {m.kode_material}
+                                    {historyRecapPagination.paginatedItems.map((m) => (
+                                        <tr key={m.key} className="hover:bg-slate-900/40 transition-colors">
+                                            <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                <div className="break-words">
+                                                    {m.kode_material || '-'}
+                                                </div>
                                             </td>
                                             <td className="px-4 py-3 font-semibold text-white">
-                                                {m.nama_material}
+                                                <div className="break-words">
+                                                    {m.nama_material || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3 text-slate-400 tabular-nums">
-                                                {m.transaksi_count}x masuk
+                                            <td className="px-4 py-3 text-center text-slate-400 tabular-nums whitespace-nowrap">
+                                                {m.transaksi_count}x
                                             </td>
-                                            <td className="px-4 py-3 text-sky-300 font-bold tabular-nums">
-                                                {Number(m.total_masuk.toFixed(2))}
+                                            <td className="px-4 py-3 text-right text-sky-300 font-bold tabular-nums whitespace-nowrap">
+                                                {formatMosQty(m.total_masuk)}
                                             </td>
-                                            <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                                {m.has_usage_data
-                                                    ? Number(m.total_terpakai.toFixed(2))
-                                                    : '0'}
+                                            <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                {m.has_usage_data ? formatMosQty(m.total_terpakai) : '0'}
                                             </td>
-                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                                {Number(m.sisa.toFixed(2))}
+                                            <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                {formatMosQty(m.sisa)}
                                             </td>
-                                            <td className="px-4 py-3">
-                                                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-200">
-                                                    {m.satuan}
+                                            <td className="px-4 py-3 text-center">
+                                                <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                    {m.satuan || 'Unit'}
                                                 </span>
                                             </td>
                                         </tr>
@@ -1983,7 +2048,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...historyRecapPagination.paginationProps} />
 
                         {recapTotalsByUnit.length > 0 && (
                             <div className="px-4 py-3 bg-[#0b1220] border-t border-slate-800 flex flex-wrap items-center gap-3 text-xs">
@@ -2018,48 +2084,64 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                             </span>
                         </div>
 
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={historyTxPagination.limit}
+                            totalItems={historyTxPagination.total}
+                            totalPages={historyTxPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[880px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Tanggal</th>
-                                        <th className="px-4 py-3">Material</th>
-                                        <th className="px-4 py-3">Supplier</th>
-                                        <th className="px-4 py-3">Jumlah</th>
-                                        <th className="px-4 py-3">Dokumentasi</th>
-                                        <th className="px-4 py-3">Detail</th>
+                                        <th className="px-4 py-3 w-[13%]">Tanggal</th>
+                                        <th className="px-4 py-3 w-[27%]">Material</th>
+                                        <th className="px-4 py-3 w-[20%]">Supplier</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Jumlah</th>
+                                        <th className="px-4 py-3 w-[14%] text-center">Dokumentasi</th>
+                                        <th className="px-4 py-3 w-[12%] text-right">Aksi</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {filteredHistory.map((row) => (
-                                        <tr key={row.id} className="hover:bg-slate-900/40">
-                                            <td className="px-4 py-3 whitespace-nowrap">
-                                                {row.tanggal_efektif || '-'}
+                                    {historyTxPagination.paginatedItems.map((row) => (
+                                        <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
+                                            <td
+                                                className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                title={row.tanggal_efektif || ''}
+                                            >
+                                                {formatMosDate(row.tanggal_efektif)}
                                             </td>
                                             <td className="px-4 py-3 font-medium text-white">
-                                                {row.nama_material} ({row.satuan || 'Unit'})
+                                                <div className="break-words">
+                                                    {row.nama_material}{' '}
+                                                    <span className="text-slate-400 font-normal">
+                                                        ({row.satuan || 'Unit'})
+                                                    </span>
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3">{row.nama_supplier || '-'}</td>
-                                            <td className="px-4 py-3 text-sky-300 font-semibold tabular-nums">
-                                                {row.masuk_num}
+                                            <td className="px-4 py-3 text-slate-300">
+                                                <div className="break-words">
+                                                    {row.nama_supplier || '-'}
+                                                </div>
                                             </td>
-                                            <td className="px-4 py-3">
+                                            <td className="px-4 py-3 text-right text-sky-300 font-semibold tabular-nums whitespace-nowrap">
+                                                {formatMosQty(row.masuk_num)}
+                                            </td>
+                                            <td className="px-4 py-3 text-center">
                                                 {row.dokumentasi_list.length > 0 ? (
-                                                    <span className="inline-flex items-center gap-1 text-emerald-300 text-[11px]">
-                                                        <FileCheck2 className="w-3.5 h-3.5" />
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-[11px] font-medium whitespace-nowrap">
+                                                        <FileCheck2 className="w-3 h-3" />
                                                         <span>{row.dokumentasi_list.length} file</span>
                                                     </span>
                                                 ) : (
                                                     <span className="text-slate-500 text-[11px]">-</span>
                                                 )}
                                             </td>
-                                            <td className="px-4 py-3">
+                                            <td className="px-4 py-3 text-right">
                                                 <button
                                                     type="button"
                                                     onClick={() => setSelectedTransaction(row)}
-                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                 >
-                                                    <Eye className="w-3.5 h-3.5" />
+                                                    <Eye className="w-3.5 h-3.5 shrink-0" />
                                                     <span>Detail</span>
                                                 </button>
                                             </td>
@@ -2077,7 +2159,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...historyTxPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -2096,41 +2179,55 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                             Proyek: {project?.nama_proyek || `#${projectId}`}
                         </span>
                     </div>
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                    <StableTableWrapper
+                        limit={mosRecapPagination.limit}
+                        totalItems={mosRecapPagination.total}
+                        totalPages={mosRecapPagination.totalPages}
+                    >
+                        <table className="simpro-table min-w-[880px] text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                 <tr>
-                                    <th className="px-4 py-3">Proyek</th>
-                                    <th className="px-4 py-3">Kode</th>
-                                    <th className="px-4 py-3">Jenis / Nama Material</th>
-                                    <th className="px-4 py-3">Total Masuk</th>
-                                    <th className="px-4 py-3">Total Terpakai</th>
-                                    <th className="px-4 py-3">Sisa Material</th>
-                                    <th className="px-4 py-3">Satuan</th>
+                                    <th className="px-4 py-3 w-[18%]">Proyek</th>
+                                    <th className="px-4 py-3 w-[11%]">Kode</th>
+                                    <th className="px-4 py-3 w-[26%]">Jenis / Nama Material</th>
+                                    <th className="px-4 py-3 w-[12%] text-right">Total Masuk</th>
+                                    <th className="px-4 py-3 w-[12%] text-right">Total Terpakai</th>
+                                    <th className="px-4 py-3 w-[12%] text-right">Sisa Material</th>
+                                    <th className="px-4 py-3 w-[9%] text-center">Satuan</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
-                                {mosRecap.map((m) => (
-                                    <tr key={m.key}>
-                                        <td className="px-4 py-3">{m.proyek_nama}</td>
-                                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                            {m.kode_material}
+                                {mosRecapPagination.paginatedItems.map((m) => (
+                                    <tr key={m.key} className="hover:bg-slate-900/40 transition-colors">
+                                        <td className="px-4 py-3 text-slate-200">
+                                            <div className="break-words">
+                                                {m.proyek_nama || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 font-medium text-white">
-                                            {m.nama_material}
+                                        <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                            <div className="break-words">
+                                                {m.kode_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 text-sky-300 tabular-nums">
-                                            {Number(m.total_masuk.toFixed(2))}
+                                        <td className="px-4 py-3 font-semibold text-white">
+                                            <div className="break-words">
+                                                {m.nama_material || '-'}
+                                            </div>
                                         </td>
-                                        <td className="px-4 py-3 text-amber-300 tabular-nums">
-                                            {m.has_usage_data
-                                                ? Number(m.total_terpakai.toFixed(2))
-                                                : 'Tidak tercatat'}
+                                        <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                            {formatMosQty(m.total_masuk)}
                                         </td>
-                                        <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
-                                            {Number(m.sisa.toFixed(2))}
+                                        <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                            {m.has_usage_data ? formatMosQty(m.total_terpakai) : '0'}
                                         </td>
-                                        <td className="px-4 py-3">{m.satuan}</td>
+                                        <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                            {formatMosQty(m.sisa)}
+                                        </td>
+                                        <td className="px-4 py-3 text-center">
+                                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                {m.satuan || 'Unit'}
+                                            </span>
+                                        </td>
                                     </tr>
                                 ))}
                                 {mosRecap.length === 0 && (
@@ -2145,7 +2242,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 )}
                             </tbody>
                         </table>
-                    </div>
+                    </StableTableWrapper>
+                    <TablePagination {...mosRecapPagination.paginationProps} />
                 </div>
             )}
 
@@ -2501,76 +2599,103 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 Setiap aksi <strong>Edit</strong> atau <strong>Hapus</strong> di bawah ini hanya berlaku untuk <strong>satu baris transaksi MOS tertentu</strong> dan tidak akan mengubah riwayat transaksi lainnya.
                             </div>
 
-                            <div className="overflow-auto flex-1 border border-slate-800 rounded-xl">
-                                <table className="w-full text-left text-xs text-slate-300">
-                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
-                                        <tr>
-                                            <th className="px-3.5 py-2.5">ID</th>
-                                            <th className="px-3.5 py-2.5">Tanggal Masuk</th>
-                                            <th className="px-3.5 py-2.5 text-right">Masuk</th>
-                                            <th className="px-3.5 py-2.5 text-right">Terpakai</th>
-                                            <th className="px-3.5 py-2.5 text-right">Sisa</th>
-                                            <th className="px-3.5 py-2.5">Supplier / SJ</th>
-                                            <th className="px-3.5 py-2.5">Keterangan</th>
-                                            <th className="px-3.5 py-2.5 text-right">Aksi</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-800">
-                                        {kmGroupModal.rows.map((tx) => (
-                                            <tr key={tx.id} className="hover:bg-[#131c2e]/60">
-                                                <td className="px-3.5 py-2.5 font-mono text-slate-400">
-                                                    #{tx.id}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 tabular-nums">
-                                                    {String(
-                                                        tx.tanggal_masuk || tx.tanggal_update || '-'
-                                                    ).slice(0, 10)}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-right font-semibold text-sky-300 tabular-nums">
-                                                    {Number(tx.jumlah_masuk || 0).toLocaleString('id-ID')}{' '}
-                                                    {tx.satuan}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-right text-amber-300 tabular-nums">
-                                                    {Number(tx.jumlah_terpakai || 0).toLocaleString('id-ID')}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-right font-bold text-emerald-400 tabular-nums">
-                                                    {Number(tx.sisa ?? tx.jumlah ?? 0).toLocaleString('id-ID')}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-[11px]">
-                                                    <div>{tx.nama_supplier || '-'}</div>
-                                                    {tx.no_surat_jalan && (
-                                                        <div className="font-mono text-slate-400">
-                                                            SJ: {tx.no_surat_jalan}
-                                                        </div>
-                                                    )}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-[11px] text-slate-400 max-w-[160px] truncate">
-                                                    {tx.keterangan || '-'}
-                                                </td>
-                                                <td className="px-3.5 py-2.5 text-right">
-                                                    <PermissionGuard permission="mos.manage">
-                                                        <div className="inline-flex items-center gap-1.5">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleOpenKmEdit(tx)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold cursor-pointer"
-                                                            >
-                                                                <Pencil className="w-3 h-3" />
-                                                                <span>Edit</span>
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setKmDeleteTx(tx)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold cursor-pointer"
-                                                            >
-                                                                <Trash2 className="w-3 h-3" />
-                                                                <span>Hapus</span>
-                                                            </button>
-                                                        </div>
-                                                    </PermissionGuard>
-                                                </td>
+                            <div className="flex-1 min-h-0 flex flex-col border border-slate-800 rounded-xl overflow-hidden">
+                                <StableTableWrapper
+                                    compact
+                                    limit={groupModalPagination.limit}
+                                    totalItems={groupModalPagination.total}
+                                    totalPages={groupModalPagination.totalPages}
+                                    className="flex-1 overflow-y-auto"
+                                >
+                                    <table className="simpro-table simpro-table-compact min-w-[960px] text-left text-xs text-slate-300">
+                                        <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
+                                            <tr>
+                                                <th className="px-3.5 py-2.5 w-[7%]">ID</th>
+                                                <th className="px-3.5 py-2.5 w-[12%]">Tanggal</th>
+                                                <th className="px-3.5 py-2.5 w-[10%] text-right">Masuk</th>
+                                                <th className="px-3.5 py-2.5 w-[9%] text-right">Terpakai</th>
+                                                <th className="px-3.5 py-2.5 w-[9%] text-right">Sisa</th>
+                                                <th className="px-3.5 py-2.5 w-[17%]">Supplier / SJ</th>
+                                                <th className="px-3.5 py-2.5 w-[19%]">Keterangan</th>
+                                                <th className="px-3.5 py-2.5 w-[17%] text-right">Aksi</th>
                                             </tr>
-                                        ))}
+                                        </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                        {groupModalPagination.paginatedItems.map((tx) => {
+                                            const rawDate = String(
+                                                tx.tanggal_masuk || tx.tanggal_update || ''
+                                            ).slice(0, 10);
+                                            const supplierTitle = [
+                                                tx.nama_supplier || '-',
+                                                tx.no_surat_jalan ? `SJ: ${tx.no_surat_jalan}` : '',
+                                            ]
+                                                .filter(Boolean)
+                                                .join(' · ');
+                                            return (
+                                                <tr key={tx.id} className="hover:bg-[#131c2e]/60 transition-colors">
+                                                    <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                                        #{tx.id}
+                                                    </td>
+                                                    <td
+                                                        className="px-3.5 py-2.5 tabular-nums whitespace-nowrap text-slate-300"
+                                                        title={rawDate}
+                                                    >
+                                                        {formatMosDate(rawDate)}
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap tabular-nums">
+                                                        <span className="font-semibold text-sky-300">
+                                                            {formatMosQty(tx.jumlah_masuk)}
+                                                        </span>{' '}
+                                                        <span className="text-[10px] text-slate-400">
+                                                            {tx.satuan || 'Unit'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(tx.jumlah_terpakai)}
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                        {formatMosQty(tx.sisa ?? tx.jumlah ?? 0)}
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-[11px]">
+                                                        <div className="text-slate-200 break-words">
+                                                            {tx.nama_supplier || '-'}
+                                                        </div>
+                                                        {tx.no_surat_jalan && (
+                                                            <div className="font-mono text-[10px] text-slate-400 break-words">
+                                                                SJ: {tx.no_surat_jalan}
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-[11px] text-slate-400">
+                                                        <div className="break-words">
+                                                            {tx.keterangan || '-'}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3.5 py-2.5 text-right">
+                                                        <PermissionGuard permission="mos.manage">
+                                                            <div className="inline-flex items-center justify-end gap-1.5">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleOpenKmEdit(tx)}
+                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                >
+                                                                    <Pencil className="w-3 h-3 shrink-0" />
+                                                                    <span>Edit</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setKmDeleteTx(tx)}
+                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                >
+                                                                    <Trash2 className="w-3 h-3 shrink-0" />
+                                                                    <span>Hapus</span>
+                                                                </button>
+                                                            </div>
+                                                        </PermissionGuard>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
                                         {kmGroupModal.rows.length === 0 && (
                                             <tr>
                                                 <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
@@ -2582,6 +2707,8 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                         )}
                                     </tbody>
                                 </table>
+                                </StableTableWrapper>
+                                <TablePagination {...groupModalPagination.paginationProps} />
                             </div>
 
                             <div className="flex justify-end pt-1">

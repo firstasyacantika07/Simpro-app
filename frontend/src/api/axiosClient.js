@@ -10,6 +10,43 @@ const USER_KEY = 'user';
 // Access token disimpan di memori JavaScript untuk mengurangi risiko XSS
 let inMemoryAccessToken = null;
 let refreshPromise = null;
+let pageUnloading = false;
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', () => {
+        pageUnloading = true;
+    });
+    window.addEventListener('pagehide', () => {
+        pageUnloading = true;
+    });
+    window.addEventListener('pageshow', () => {
+        pageUnloading = false;
+    });
+}
+
+export function isPageUnloading() {
+    return pageUnloading;
+}
+
+export function isValidAbortSignal(sig) {
+    return Boolean(
+        sig &&
+            typeof sig === 'object' &&
+            typeof sig.aborted === 'boolean' &&
+            typeof sig.addEventListener === 'function'
+    );
+}
+
+export function isCanceledError(err) {
+    if (!err) return false;
+    return Boolean(
+        axios.isCancel?.(err) ||
+            err.code === 'ERR_CANCELED' ||
+            err.name === 'CanceledError' ||
+            err.name === 'AbortError' ||
+            err.config?.signal?.aborted === true
+    );
+}
 
 export function extractArray(payload, keys = ['data']) {
     if (Array.isArray(payload)) return payload;
@@ -87,6 +124,9 @@ function redirectToLogin() {
 
 apiClient.interceptors.request.use(
     (config) => {
+        if (config.signal !== undefined && !isValidAbortSignal(config.signal)) {
+            delete config.signal;
+        }
         const token = getAccessToken();
         if (token) {
             config.headers = config.headers || {};

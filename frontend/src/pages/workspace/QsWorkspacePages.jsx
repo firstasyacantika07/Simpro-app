@@ -15,6 +15,8 @@ import {
     Clock,
     X,
     RefreshCw,
+    Search,
+    Image as ImageIcon,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -32,6 +34,9 @@ import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import ProjectInfoSummaryGrid from '../../components/workspace/ProjectInfoSummaryGrid';
+import TablePagination from '../../components/TablePagination';
+import StableTableWrapper from '../../components/StableTableWrapper';
+import useTablePagination from '../../hooks/useTablePagination';
 import {
     MultiImageUploadPicker,
     ProtectedReportImage,
@@ -40,6 +45,47 @@ import {
     revokeQueuedPreviews,
 } from '../../components/ReportImageGallery';
 import { useToast } from '../../context/toastContext';
+
+function formatReportDate(raw) {
+    const iso = String(raw || '').slice(0, 10);
+    if (!iso) return '-';
+    const dt = new Date(`${iso}T00:00:00`);
+    if (Number.isNaN(dt.getTime())) return iso;
+    return dt.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+    });
+}
+
+function formatRevisionTimestamp(raw) {
+    if (!raw) return '-';
+    const dt = new Date(raw);
+    if (Number.isNaN(dt.getTime())) return String(raw);
+    return dt.toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+}
+
+function StatusBadge({ status }) {
+    const normalized = String(status || 'submitted').toLowerCase();
+    const isDraft = normalized === 'draft';
+    return (
+        <span
+            className={`inline-flex items-center justify-center min-w-[82px] h-6 px-2.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${
+                isDraft
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+            }`}
+        >
+            {isDraft ? 'Draft' : 'Submitted'}
+        </span>
+    );
+}
 
 function createRepeaterRow(buildings = []) {
     const firstBuilding = buildings[0] || null;
@@ -85,10 +131,12 @@ export default function QsWorkspacePages({
 
     // Filter riwayat & modal detail + revisi
     const [statusFilter, setStatusFilter] = useState('ALL');
-    const [historyPage, setHistoryPage] = useState(1);
+    const [revisionOnlyFilter, setRevisionOnlyFilter] = useState('ALL');
+    const [historySearch, setHistorySearch] = useState('');
     const [detailReport, setDetailReport] = useState(null);
     const [revisions, setRevisions] = useState([]);
     const [loadingRevisions, setLoadingRevisions] = useState(false);
+    const [selectedRevision, setSelectedRevision] = useState(null);
 
     // Multi-upload WebP & lightbox state
     const [uploadQueue, setUploadQueue] = useState([]);
@@ -255,21 +303,56 @@ export default function QsWorkspacePages({
     }, [reports, buildings]);
 
     const filteredReports = useMemo(() => {
-        if (statusFilter === 'ALL') return reports;
-        return reports.filter((r) => (r.status || 'submitted') === statusFilter);
-    }, [reports, statusFilter]);
+        const keyword = historySearch.trim().toLowerCase();
+        return reports.filter((r) => {
+            const st = r.status || 'submitted';
+            if (statusFilter !== 'ALL' && st !== statusFilter) return false;
+            if (revisionOnlyFilter === 'REVISED' && Number(r.revision_count || 0) <= 0) {
+                return false;
+            }
+            if (keyword) {
+                const haystack = [
+                    r.nama_bangunan,
+                    r.uraian_pekerjaan,
+                    r.pelaksana,
+                    r.catatan,
+                    String(r.tanggal_laporan || '').slice(0, 10),
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                if (!haystack.includes(keyword)) return false;
+            }
+            return true;
+        });
+    }, [reports, statusFilter, revisionOnlyFilter, historySearch]);
 
-    const REPORT_PAGE_SIZE = 10;
-    const totalHistoryPages = Math.max(1, Math.ceil(filteredReports.length / REPORT_PAGE_SIZE));
-    const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
-    const paginatedReports = useMemo(() => {
-        const start = (safeHistoryPage - 1) * REPORT_PAGE_SIZE;
-        return filteredReports.slice(start, start + REPORT_PAGE_SIZE);
-    }, [filteredReports, safeHistoryPage]);
+    const overviewReportsPagination = useTablePagination(reports, { resetKey: `${projectId}` });
+    const historyReportsPagination = useTablePagination(filteredReports, {
+        resetKey: `${projectId}-${statusFilter}-${revisionOnlyFilter}-${historySearch}`,
+    });
+    const paginatedReports = historyReportsPagination.paginatedItems;
 
-    useEffect(() => {
-        setHistoryPage(1);
-    }, [statusFilter, projectId]);
+    const revisionsPagination = useTablePagination(revisions, {
+        resetKey: String(detailReport?.id || ''),
+    });
+
+    const revisionDeltaById = useMemo(() => {
+        const map = new Map();
+        const asc = [...revisions].sort(
+            (a, b) => Number(a.revision_no || 0) - Number(b.revision_no || 0)
+        );
+        asc.forEach((rev, idx) => {
+            if (idx === 0) {
+                map.set(rev.id, null);
+            } else {
+                const prevBobot = Number(asc[idx - 1].bobot_realisasi || 0);
+                const currBobot = Number(rev.bobot_realisasi || 0);
+                map.set(rev.id, Number((currBobot - prevBobot).toFixed(2)));
+            }
+        });
+        return map;
+    }, [revisions]);
 
     const addRepeaterRow = () => {
         setRows((prev) => [...prev, createRepeaterRow(buildings)]);
@@ -642,6 +725,7 @@ export default function QsWorkspacePages({
 
     const openReportDetail = async (report) => {
         setDetailReport(report);
+        setSelectedRevision(null);
         setRevisions([]);
         setLoadingRevisions(true);
         try {
@@ -680,69 +764,76 @@ export default function QsWorkspacePages({
                             </div>
                             <button
                                 type="button"
-                                onClick={loadReports}
+                                onClick={() => loadReports()}
                                 className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                                 title="Muat ulang laporan"
                             >
                                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                             </button>
                         </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={overviewReportsPagination.limit}
+                            totalItems={overviewReportsPagination.total}
+                            totalPages={overviewReportsPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[940px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Tanggal</th>
-                                        <th className="px-4 py-3">Bangunan</th>
-                                        <th className="px-4 py-3">Uraian Pekerjaan</th>
-                                        <th className="px-4 py-3">Bobot</th>
-                                        <th className="px-4 py-3">Status</th>
-                                        <th className="px-4 py-3">Aksi</th>
+                                        <th className="px-4 py-3 w-[12%]">Tanggal</th>
+                                        <th className="px-4 py-3 w-[18%]">Bangunan</th>
+                                        <th className="px-4 py-3 w-[31%]">Uraian Pekerjaan</th>
+                                        <th className="px-4 py-3 w-[10%] text-right">Bobot</th>
+                                        <th className="px-4 py-3 w-[11%] text-center">Status</th>
+                                        <th className="px-4 py-3 w-[18%] text-right">Aksi</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {reports.slice(0, 6).map((r) => {
+                                    {overviewReportsPagination.paginatedItems.map((r) => {
                                         const st = r.status || 'submitted';
+                                        const rawDate = String(r.tanggal_laporan || '').slice(0, 10);
                                         return (
-                                            <tr key={r.id} className="hover:bg-slate-900/40">
-                                                <td className="px-4 py-3 whitespace-nowrap">
-                                                    {String(r.tanggal_laporan || '').slice(0, 10)}
+                                            <tr key={r.id} className="hover:bg-slate-900/40 transition-colors">
+                                                <td
+                                                    className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                    title={rawDate}
+                                                >
+                                                    {formatReportDate(r.tanggal_laporan)}
                                                 </td>
                                                 <td className="px-4 py-3 font-medium text-white">
-                                                    {r.nama_bangunan || '-'}
+                                                    <div className="break-words">
+                                                        {r.nama_bangunan || '-'}
+                                                    </div>
                                                 </td>
-                                                <td className="px-4 py-3">{r.uraian_pekerjaan}</td>
-                                                <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                <td className="px-4 py-3 text-slate-300">
+                                                    <div className="break-words">
+                                                        {r.uraian_pekerjaan || '-'}
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                                                     {Number(r.bobot_realisasi || 0)}%
                                                 </td>
-                                                <td className="px-4 py-3">
-                                                    <span
-                                                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                                                            st === 'draft'
-                                                                ? 'bg-amber-500/15 text-amber-300'
-                                                                : 'bg-emerald-500/15 text-emerald-300'
-                                                        }`}
-                                                    >
-                                                        {st}
-                                                    </span>
+                                                <td className="px-4 py-3 text-center">
+                                                    <StatusBadge status={st} />
                                                 </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-1.5">
+                                                <td className="px-4 py-3 text-right">
+                                                    <div className="inline-flex items-center justify-end gap-1.5">
                                                         <button
                                                             type="button"
                                                             onClick={() => openReportDetail(r)}
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                         >
-                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <Eye className="w-3.5 h-3.5 shrink-0" />
                                                             <span>Detail</span>
                                                         </button>
                                                         <PermissionGuard permission="progress.create" silent>
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startEditReport(r)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer"
+                                                                title="Revisi Laporan"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                             >
-                                                                <Edit3 className="w-3.5 h-3.5" />
-                                                                <span>Revisi Laporan</span>
+                                                                <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                                                                <span>Revisi</span>
                                                             </button>
                                                         </PermissionGuard>
                                                     </div>
@@ -759,7 +850,8 @@ export default function QsWorkspacePages({
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...overviewReportsPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -922,69 +1014,76 @@ export default function QsWorkspacePages({
                             </div>
                             <button
                                 type="button"
-                                onClick={loadReports}
+                                onClick={() => loadReports()}
                                 className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                                 title="Muat ulang laporan"
                             >
                                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                             </button>
                         </div>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                        <StableTableWrapper
+                            limit={overviewReportsPagination.limit}
+                            totalItems={overviewReportsPagination.total}
+                            totalPages={overviewReportsPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[940px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <th className="px-4 py-3">Tanggal</th>
-                                        <th className="px-4 py-3">Bangunan</th>
-                                        <th className="px-4 py-3">Uraian Pekerjaan</th>
-                                        <th className="px-4 py-3">Bobot</th>
-                                        <th className="px-4 py-3">Status</th>
-                                        <th className="px-4 py-3">Aksi</th>
+                                        <th className="px-4 py-3 w-[12%]">Tanggal</th>
+                                        <th className="px-4 py-3 w-[18%]">Bangunan</th>
+                                        <th className="px-4 py-3 w-[31%]">Uraian Pekerjaan</th>
+                                        <th className="px-4 py-3 w-[10%] text-right">Bobot</th>
+                                        <th className="px-4 py-3 w-[11%] text-center">Status</th>
+                                        <th className="px-4 py-3 w-[18%] text-right">Aksi</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/80">
-                                    {reports.slice(0, 6).map((r) => {
+                                    {overviewReportsPagination.paginatedItems.map((r) => {
                                         const st = r.status || 'submitted';
+                                        const rawDate = String(r.tanggal_laporan || '').slice(0, 10);
                                         return (
-                                            <tr key={r.id} className="hover:bg-slate-900/40">
-                                                <td className="px-4 py-3 whitespace-nowrap">
-                                                    {String(r.tanggal_laporan || '').slice(0, 10)}
+                                            <tr key={r.id} className="hover:bg-slate-900/40 transition-colors">
+                                                <td
+                                                    className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                    title={rawDate}
+                                                >
+                                                    {formatReportDate(r.tanggal_laporan)}
                                                 </td>
                                                 <td className="px-4 py-3 font-medium text-white">
-                                                    {r.nama_bangunan || '-'}
+                                                    <div className="break-words">
+                                                        {r.nama_bangunan || '-'}
+                                                    </div>
                                                 </td>
-                                                <td className="px-4 py-3">{r.uraian_pekerjaan}</td>
-                                                <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                                <td className="px-4 py-3 text-slate-300">
+                                                    <div className="break-words">
+                                                        {r.uraian_pekerjaan || '-'}
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                                                     {Number(r.bobot_realisasi || 0)}%
                                                 </td>
-                                                <td className="px-4 py-3">
-                                                    <span
-                                                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                                                            st === 'draft'
-                                                                ? 'bg-amber-500/15 text-amber-300'
-                                                                : 'bg-emerald-500/15 text-emerald-300'
-                                                        }`}
-                                                    >
-                                                        {st}
-                                                    </span>
+                                                <td className="px-4 py-3 text-center">
+                                                    <StatusBadge status={st} />
                                                 </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-1.5">
+                                                <td className="px-4 py-3 text-right">
+                                                    <div className="inline-flex items-center justify-end gap-1.5">
                                                         <button
                                                             type="button"
                                                             onClick={() => openReportDetail(r)}
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                         >
-                                                            <Eye className="w-3.5 h-3.5" />
+                                                            <Eye className="w-3.5 h-3.5 shrink-0" />
                                                             <span>Detail</span>
                                                         </button>
                                                         <PermissionGuard permission="progress.create" silent>
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startEditReport(r)}
-                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer"
+                                                                title="Revisi Laporan"
+                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                             >
-                                                                <Edit3 className="w-3.5 h-3.5" />
-                                                                <span>Revisi Laporan</span>
+                                                                <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                                                                <span>Revisi</span>
                                                             </button>
                                                         </PermissionGuard>
                                                     </div>
@@ -1001,7 +1100,8 @@ export default function QsWorkspacePages({
                                     )}
                                 </tbody>
                             </table>
-                        </div>
+                        </StableTableWrapper>
+                        <TablePagination {...overviewReportsPagination.paginationProps} />
                     </div>
                 </div>
             )}
@@ -1273,45 +1373,79 @@ export default function QsWorkspacePages({
             {/* REPORT HISTORY, REPORT DETAIL, & REVISION HISTORY */}
             {section === 'history' && (
                 <div className="space-y-4">
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                            <History className="w-4 h-4 text-blue-400" />
-                            <span className="text-xs font-bold text-white">
-                                Riwayat Laporan Progress QS ({filteredReports.length})
-                            </span>
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-xl bg-blue-500/15 border border-blue-500/25 flex items-center justify-center shrink-0">
+                                <History className="w-4 h-4 text-blue-400" />
+                            </div>
+                            <div className="min-w-0">
+                                <h2 className="text-sm font-bold text-white truncate">
+                                    Riwayat Laporan Progress QS ({filteredReports.length})
+                                </h2>
+                                <p className="text-[11px] text-slate-400 truncate">
+                                    {project?.nama_proyek || 'Proyek Aktif'} · Klik Detail untuk melihat riwayat revisi &amp; dokumentasi foto
+                                </p>
+                            </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <div className="relative flex-1 sm:flex-none sm:w-56">
+                                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                    type="text"
+                                    value={historySearch}
+                                    onChange={(e) => setHistorySearch(e.target.value)}
+                                    placeholder="Cari bangunan / uraian..."
+                                    aria-label="Cari riwayat laporan progress"
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                                />
+                            </div>
                             <select
                                 value={statusFilter}
                                 onChange={(e) => setStatusFilter(e.target.value)}
-                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white"
+                                aria-label="Filter status laporan"
+                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
                             >
                                 <option value="ALL">Semua Status</option>
                                 <option value="submitted">Submitted</option>
                                 <option value="draft">Draft</option>
                             </select>
+                            <select
+                                value={revisionOnlyFilter}
+                                onChange={(e) => setRevisionOnlyFilter(e.target.value)}
+                                aria-label="Filter revisi laporan"
+                                className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                            >
+                                <option value="ALL">Semua Laporan</option>
+                                <option value="REVISED">Pernah Direvisi</option>
+                            </select>
                             <button
                                 type="button"
-                                onClick={loadReports}
-                                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                onClick={() => loadReports()}
+                                title="Muat ulang riwayat laporan"
+                                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer transition"
                             >
                                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                             </button>
                         </div>
                     </div>
 
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px]">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <StableTableWrapper
+                            limit={historyReportsPagination.limit}
+                            totalItems={historyReportsPagination.total}
+                            totalPages={historyReportsPagination.totalPages}
+                        >
+                        <table className="simpro-table min-w-[1020px] text-left text-xs text-slate-300">
+                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                 <tr>
-                                    <th className="px-4 py-3">Tanggal</th>
-                                    <th className="px-4 py-3">Bangunan</th>
-                                    <th className="px-4 py-3">Uraian Pekerjaan</th>
-                                    <th className="px-4 py-3">Bobot</th>
-                                    <th className="px-4 py-3">Status</th>
-                                    <th className="px-4 py-3">Revisi</th>
-                                    <th className="px-4 py-3">Aksi</th>
+                                    <th className="px-4 py-3 w-[12%]">Tanggal</th>
+                                    <th className="px-4 py-3 w-[16%]">Bangunan</th>
+                                    <th className="px-4 py-3 w-[28%]">Uraian Pekerjaan</th>
+                                    <th className="px-4 py-3 w-[9%] text-right">Bobot</th>
+                                    <th className="px-4 py-3 w-[10%] text-center">Status</th>
+                                    <th className="px-4 py-3 w-[8%] text-center">Revisi</th>
+                                    <th className="px-4 py-3 w-[17%] text-right">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/80">
@@ -1320,59 +1454,73 @@ export default function QsWorkspacePages({
                                     const imgCount = Array.isArray(r.images) ? r.images.length : 0;
                                     const hasLegacyImg =
                                         r.dokumentasi && String(r.dokumentasi).startsWith('data:image');
+                                    const revCount = Number(r.revision_count || 0);
+                                    const rawDate = String(r.tanggal_laporan || '').slice(0, 10);
                                     return (
-                                        <tr key={r.id} className="hover:bg-slate-900/40">
-                                            <td className="px-4 py-3 whitespace-nowrap">
-                                                {String(r.tanggal_laporan || '').slice(0, 10)}
+                                        <tr key={r.id} className="hover:bg-slate-900/40 transition-colors">
+                                            <td
+                                                className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
+                                                title={rawDate}
+                                            >
+                                                {formatReportDate(r.tanggal_laporan)}
                                             </td>
                                             <td className="px-4 py-3 font-medium text-white">
-                                                {r.nama_bangunan || '-'}
+                                                <div className="break-words">
+                                                    {r.nama_bangunan || '-'}
+                                                </div>
                                             </td>
                                             <td className="px-4 py-3">
-                                                <div className="space-y-1">
-                                                    <div>{r.uraian_pekerjaan}</div>
+                                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                                    <span className="text-slate-200 break-words">
+                                                        {r.uraian_pekerjaan || '-'}
+                                                    </span>
                                                     {(imgCount > 0 || hasLegacyImg) && (
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 text-[10px] font-semibold">
-                                                            {imgCount > 0 ? `${imgCount} foto WebP` : '1 foto'}
+                                                        <span
+                                                            title={imgCount > 0 ? `${imgCount} dokumentasi foto WebP` : '1 dokumentasi foto'}
+                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/25 text-blue-300 text-[10px] font-semibold shrink-0 whitespace-nowrap"
+                                                        >
+                                                            <ImageIcon className="w-3 h-3" />
+                                                            <span>{imgCount > 0 ? imgCount : 1}</span>
                                                         </span>
                                                     )}
                                                 </div>
                                             </td>
-                                            <td className="px-4 py-3 font-bold text-emerald-400 tabular-nums">
+                                            <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                                                 {Number(r.bobot_realisasi || 0)}%
                                             </td>
-                                            <td className="px-4 py-3">
+                                            <td className="px-4 py-3 text-center">
+                                                <StatusBadge status={st} />
+                                            </td>
+                                            <td className="px-4 py-3 text-center tabular-nums">
                                                 <span
-                                                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                                                        st === 'draft'
-                                                            ? 'bg-amber-500/15 text-amber-300'
-                                                            : 'bg-emerald-500/15 text-emerald-300'
+                                                    className={`inline-flex items-center justify-center min-w-[40px] h-6 px-2 rounded-full text-[11px] font-semibold border whitespace-nowrap ${
+                                                        revCount > 0
+                                                            ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                                                            : 'bg-slate-800/80 text-slate-400 border-slate-700/70'
                                                     }`}
                                                 >
-                                                    {st}
+                                                    {revCount}x
                                                 </span>
                                             </td>
-                                            <td className="px-4 py-3 tabular-nums">
-                                                {Number(r.revision_count || 0)}x
-                                            </td>
-                                            <td className="px-4 py-3">
-                                                <div className="flex items-center gap-1.5 relative z-10">
+                                            <td className="px-4 py-3 text-right">
+                                                <div className="inline-flex items-center justify-end gap-1.5 relative z-10">
                                                     <button
                                                         type="button"
                                                         onClick={() => openReportDetail(r)}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition"
+                                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                     >
-                                                        <Eye className="w-3.5 h-3.5" />
+                                                        <Eye className="w-3.5 h-3.5 shrink-0" />
                                                         <span>Detail</span>
                                                     </button>
                                                     <PermissionGuard permission="progress.create" silent>
                                                         <button
                                                             type="button"
                                                             onClick={() => startEditReport(r)}
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 cursor-pointer transition"
+                                                            title="Revisi Laporan"
+                                                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
                                                         >
-                                                            <Edit3 className="w-3.5 h-3.5" />
-                                                            <span>Revisi Laporan</span>
+                                                            <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                                                            <span>Revisi</span>
                                                         </button>
                                                     </PermissionGuard>
                                                 </div>
@@ -1382,42 +1530,18 @@ export default function QsWorkspacePages({
                                 })}
                                 {filteredReports.length === 0 && (
                                     <tr>
-                                        <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
-                                            Belum ada laporan progress tersimpan.
+                                        <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                                            {reports.length === 0
+                                                ? 'Belum ada laporan progress tersimpan.'
+                                                : 'Tidak ada laporan progress yang cocok dengan filter pencarian.'}
                                         </td>
                                     </tr>
                                 )}
                             </tbody>
                         </table>
+                        </StableTableWrapper>
+                        <TablePagination {...historyReportsPagination.paginationProps} />
                     </div>
-
-                    {totalHistoryPages > 1 && (
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span>
-                                Halaman {safeHistoryPage} dari {totalHistoryPages} ({filteredReports.length} laporan)
-                            </span>
-                            <div className="flex items-center gap-2">
-                                <button
-                                    type="button"
-                                    disabled={safeHistoryPage <= 1}
-                                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
-                                >
-                                    Sebelumnya
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={safeHistoryPage >= totalHistoryPages}
-                                    onClick={() =>
-                                        setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))
-                                    }
-                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40 cursor-pointer"
-                                >
-                                    Berikutnya
-                                </button>
-                            </div>
-                        </div>
-                    )}
 
                 </div>
             )}
@@ -1435,26 +1559,32 @@ export default function QsWorkspacePages({
                     >
                         <div
                             onClick={(e) => e.stopPropagation()}
-                            className="simpro-modal-enter bg-[#0e1626] border border-slate-700 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+                            className="simpro-modal-enter bg-[#0e1626] border border-slate-700 rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden"
                         >
                             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
-                                <div>
-                                    <h3
-                                        id="qs-detail-modal-title"
-                                        className="text-base font-bold text-white"
-                                    >
-                                        Detail Laporan Progress #{detailReport.id}
-                                    </h3>
-                                    <p className="text-xs text-slate-400 mt-0.5">
-                                        Tanggal:{' '}
-                                        {String(detailReport.tanggal_laporan || '').slice(0, 10)}{' '}
-                                        · Cuaca: {detailReport.cuaca || '-'}
+                                <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <h3
+                                            id="qs-detail-modal-title"
+                                            className="text-base font-bold text-white"
+                                        >
+                                            Detail Laporan Progress #{detailReport.id}
+                                        </h3>
+                                        <StatusBadge status={detailReport.status} />
+                                    </div>
+                                    <p className="text-xs text-slate-400 mt-1 truncate">
+                                        {project?.nama_proyek || 'Proyek'} · Tanggal:{' '}
+                                        {formatReportDate(detailReport.tanggal_laporan)} · Cuaca:{' '}
+                                        {detailReport.cuaca || '-'}
                                     </p>
                                 </div>
                                 <button
                                     type="button"
-                                    onClick={() => setDetailReport(null)}
-                                    className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                                    onClick={() => {
+                                        setSelectedRevision(null);
+                                        setDetailReport(null);
+                                    }}
+                                    className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
                                     aria-label="Tutup modal detail"
                                 >
                                     <X className="w-4 h-4" />
@@ -1462,28 +1592,34 @@ export default function QsWorkspacePages({
                             </div>
 
                             <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                                    <div className="bg-[#131c2e] rounded-xl p-3">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                                    <div className="bg-[#131c2e] border border-slate-800/80 rounded-xl p-3">
                                         <span className="text-slate-400">Bangunan / Zona:</span>
-                                        <div className="font-semibold text-white mt-0.5">
+                                        <div className="font-semibold text-white mt-0.5 truncate" title={detailReport.nama_bangunan || '-'}>
                                             {detailReport.nama_bangunan || '-'}
                                         </div>
                                     </div>
-                                    <div className="bg-[#131c2e] rounded-xl p-3">
+                                    <div className="bg-[#131c2e] border border-slate-800/80 rounded-xl p-3">
+                                        <span className="text-slate-400">Pelaksana / Pembuat:</span>
+                                        <div className="font-semibold text-white mt-0.5 truncate" title={detailReport.pelaksana || detailReport.dibuat_oleh || '-'}>
+                                            {detailReport.pelaksana || detailReport.dibuat_oleh || '-'}
+                                        </div>
+                                    </div>
+                                    <div className="bg-[#131c2e] border border-slate-800/80 rounded-xl p-3">
                                         <span className="text-slate-400">Bobot Realisasi:</span>
-                                        <div className="font-bold text-emerald-400 mt-0.5">
+                                        <div className="font-bold text-emerald-400 mt-0.5 tabular-nums">
                                             {Number(detailReport.bobot_realisasi || 0)}%
                                         </div>
                                     </div>
-                                    <div className="bg-[#131c2e] rounded-xl p-3 sm:col-span-2">
+                                    <div className="bg-[#131c2e] border border-slate-800/80 rounded-xl p-3 sm:col-span-3">
                                         <span className="text-slate-400">Uraian Pekerjaan:</span>
-                                        <div className="text-white mt-0.5">
+                                        <div className="text-white mt-0.5 whitespace-pre-wrap break-words">
                                             {detailReport.uraian_pekerjaan}
                                         </div>
                                     </div>
-                                    <div className="bg-[#131c2e] rounded-xl p-3 sm:col-span-2">
+                                    <div className="bg-[#131c2e] border border-slate-800/80 rounded-xl p-3 sm:col-span-3">
                                         <span className="text-slate-400">Catatan / Kendala:</span>
-                                        <div className="text-slate-200 mt-0.5">
+                                        <div className="text-slate-200 mt-0.5 whitespace-pre-wrap break-words">
                                             {detailReport.catatan || '-'}
                                         </div>
                                     </div>
@@ -1540,61 +1676,238 @@ export default function QsWorkspacePages({
                                         </div>
                                     )}
 
-                                {/* Revision History */}
-                                <div className="space-y-2 border-t border-slate-800 pt-4">
+                                {/* Revision History Table */}
+                                <div className="space-y-3 border-t border-slate-800 pt-4">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <h4 className="text-xs font-bold uppercase tracking-wider text-blue-400">
-                                            Revision History ({revisions.length})
-                                        </h4>
+                                        <div>
+                                            <h4 className="text-xs font-bold uppercase tracking-wider text-blue-400">
+                                                Riwayat Revisi ({revisions.length})
+                                            </h4>
+                                            <p className="text-[11px] text-slate-400 mt-0.5">
+                                                Setiap snapshot revisi yang tersimpan pada laporan progress ini.
+                                            </p>
+                                        </div>
                                         <PermissionGuard permission="progress.create" silent>
                                             <button
                                                 type="button"
                                                 onClick={() => startEditReport(detailReport)}
-                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition"
+                                                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition"
                                             >
                                                 <Edit3 className="w-3.5 h-3.5" />
                                                 <span>Revisi Laporan</span>
                                             </button>
                                         </PermissionGuard>
                                     </div>
+
                                     {loadingRevisions ? (
-                                        <p className="text-xs text-slate-400">
-                                            Memuat histori revisi...
-                                        </p>
+                                        <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">
+                                            Memuat riwayat revisi...
+                                        </div>
                                     ) : revisions.length === 0 ? (
-                                        <p className="text-xs text-slate-500">
+                                        <div className="bg-[#131c2e] border border-slate-800 rounded-xl p-5 text-center text-xs text-slate-500">
                                             Belum ada catatan revisi tambahan pada laporan ini.
-                                        </p>
+                                        </div>
                                     ) : (
-                                        <div className="space-y-2 max-h-48 overflow-y-auto">
-                                            {revisions.map((rev) => (
-                                                <div
-                                                    key={rev.id}
-                                                    className="bg-[#131c2e] border border-slate-800 rounded-xl p-3 text-xs space-y-1"
+                                        <div className="bg-[#0b1220] border border-slate-800 rounded-xl overflow-hidden">
+                                            <StableTableWrapper
+                                                compact
+                                                limit={revisionsPagination.limit}
+                                                totalItems={revisionsPagination.total}
+                                                totalPages={revisionsPagination.totalPages}
+                                            >
+                                                <table className="simpro-table simpro-table-compact min-w-[740px] text-left text-xs text-slate-300">
+                                                    <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
+                                                        <tr>
+                                                            <th className="px-3.5 py-2.5 w-[9%]">Rev</th>
+                                                            <th className="px-3.5 py-2.5 w-[18%]">Waktu Revisi</th>
+                                                            <th className="px-3.5 py-2.5 w-[15%]">Direvisi Oleh</th>
+                                                            <th className="px-3.5 py-2.5 w-[12%] text-center">Status</th>
+                                                            <th className="px-3.5 py-2.5 w-[13%] text-right">Bobot</th>
+                                                            <th className="px-3.5 py-2.5 w-[22%]">Keterangan Revisi</th>
+                                                            <th className="px-3.5 py-2.5 w-[11%] text-right">Aksi</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-800/80">
+                                                        {revisionsPagination.paginatedItems.map((rev) => {
+                                                            const delta = revisionDeltaById.get(rev.id);
+                                                            const isSelected = selectedRevision?.id === rev.id;
+                                                            const noteText =
+                                                                rev.revision_note || rev.uraian_pekerjaan || '-';
+                                                            return (
+                                                                <tr
+                                                                    key={rev.id}
+                                                                    className={`transition-colors ${
+                                                                        isSelected
+                                                                            ? 'bg-blue-500/10'
+                                                                            : 'hover:bg-slate-900/40'
+                                                                    }`}
+                                                                >
+                                                                    <td className="px-3.5 py-2.5 whitespace-nowrap">
+                                                                        <span className="inline-flex items-center justify-center min-w-[36px] h-6 px-2 rounded-md bg-blue-500/15 border border-blue-500/30 text-blue-300 font-bold text-[11px] tabular-nums">
+                                                                            #{rev.revision_no}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 whitespace-nowrap tabular-nums text-slate-300">
+                                                                        {formatRevisionTimestamp(rev.created_at)}
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 text-white font-medium">
+                                                                        <div className="break-words">
+                                                                            {rev.direvisi_oleh || 'Sistem'}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 text-center">
+                                                                        <StatusBadge status={rev.status_snapshot} />
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap tabular-nums">
+                                                                        <span className="font-bold text-emerald-400">
+                                                                            {Number(rev.bobot_realisasi || 0)}%
+                                                                        </span>
+                                                                        {delta !== null && delta !== 0 && (
+                                                                            <span
+                                                                                className={`ml-1.5 text-[10px] font-semibold ${
+                                                                                    delta > 0
+                                                                                        ? 'text-emerald-300'
+                                                                                        : 'text-rose-300'
+                                                                                }`}
+                                                                            >
+                                                                                ({delta > 0 ? `+${delta}%` : `${delta}%`})
+                                                                            </span>
+                                                                        )}
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 text-slate-300">
+                                                                        <div className="break-words">
+                                                                            {noteText}
+                                                                        </div>
+                                                                    </td>
+                                                                    <td className="px-3.5 py-2.5 text-right">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() =>
+                                                                                setSelectedRevision(
+                                                                                    isSelected ? null : rev
+                                                                                )
+                                                                            }
+                                                                            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition ${
+                                                                                isSelected
+                                                                                    ? 'bg-blue-600 text-white'
+                                                                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                                                                            }`}
+                                                                        >
+                                                                            <Eye className="w-3 h-3 shrink-0" />
+                                                                            <span>{isSelected ? 'Tutup' : 'Detail'}</span>
+                                                                        </button>
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </StableTableWrapper>
+                                            <TablePagination {...revisionsPagination.paginationProps} />
+                                        </div>
+                                    )}
+
+                                    {/* Detail & Perbandingan Revisi Terpilih */}
+                                    {selectedRevision && (
+                                        <div className="bg-[#131c2e] border border-blue-500/30 rounded-xl p-4 space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                                                <div>
+                                                    <h5 className="text-xs font-bold text-white">
+                                                        Perbandingan Snapshot Revisi #{selectedRevision.revision_no} vs Laporan Saat Ini
+                                                    </h5>
+                                                    <p className="text-[11px] text-slate-400 mt-0.5">
+                                                        Direvisi oleh {selectedRevision.direvisi_oleh || 'Sistem'} ·{' '}
+                                                        {formatRevisionTimestamp(selectedRevision.created_at)}
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedRevision(null)}
+                                                    className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                                    aria-label="Tutup detail revisi"
                                                 >
-                                                    <div className="flex items-center justify-between">
-                                                        <span className="font-bold text-white">
-                                                            Revisi #{rev.revision_no} (
-                                                            {rev.status_snapshot})
+                                                    <X className="w-3.5 h-3.5" />
+                                                </button>
+                                            </div>
+
+                                            <div className="bg-[#0b1220] border border-slate-800 rounded-lg p-3 text-xs">
+                                                <span className="text-slate-400 font-medium">Alasan / Keterangan Revisi:</span>
+                                                <p className="text-blue-200 mt-1 whitespace-pre-wrap break-words">
+                                                    {selectedRevision.revision_note || '-'}
+                                                </p>
+                                            </div>
+
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                                                <div className="bg-[#0b1220] border border-slate-800 rounded-lg p-3 space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                                                            Snapshot Revisi #{selectedRevision.revision_no}
                                                         </span>
-                                                        <span className="text-emerald-400 font-semibold">
-                                                            Bobot:{' '}
-                                                            {Number(rev.bobot_realisasi || 0)}%
-                                                        </span>
+                                                        <StatusBadge status={selectedRevision.status_snapshot} />
                                                     </div>
-                                                    <div className="text-slate-300">
-                                                        {rev.revision_note || rev.uraian_pekerjaan}
+                                                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                                        <div>
+                                                            <span className="text-slate-400">Bobot:</span>
+                                                            <div className="font-bold text-emerald-400 tabular-nums">
+                                                                {Number(selectedRevision.bobot_realisasi || 0)}%
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <span className="text-slate-400">Cuaca:</span>
+                                                            <div className="text-slate-200">
+                                                                {selectedRevision.cuaca || '-'}
+                                                            </div>
+                                                        </div>
                                                     </div>
-                                                    <div className="text-[11px] text-slate-500">
-                                                        Oleh: {rev.direvisi_oleh || 'Sistem'} ·{' '}
-                                                        {rev.created_at
-                                                            ? new Date(
-                                                                  rev.created_at
-                                                              ).toLocaleString('id-ID')
-                                                            : ''}
+                                                    <div>
+                                                        <span className="text-[11px] text-slate-400">Uraian Pekerjaan:</span>
+                                                        <p className="text-slate-200 mt-0.5 whitespace-pre-wrap break-words">
+                                                            {selectedRevision.uraian_pekerjaan || '-'}
+                                                        </p>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-[11px] text-slate-400">Catatan / Kendala:</span>
+                                                        <p className="text-slate-300 mt-0.5 whitespace-pre-wrap break-words">
+                                                            {selectedRevision.catatan || '-'}
+                                                        </p>
                                                     </div>
                                                 </div>
-                                            ))}
+
+                                                <div className="bg-[#0b1220] border border-emerald-500/25 rounded-lg p-3 space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                                                            Laporan Saat Ini (Terkini)
+                                                        </span>
+                                                        <StatusBadge status={detailReport.status} />
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                                        <div>
+                                                            <span className="text-slate-400">Bobot:</span>
+                                                            <div className="font-bold text-emerald-400 tabular-nums">
+                                                                {Number(detailReport.bobot_realisasi || 0)}%
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <span className="text-slate-400">Cuaca:</span>
+                                                            <div className="text-slate-200">
+                                                                {detailReport.cuaca || '-'}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-[11px] text-slate-400">Uraian Pekerjaan:</span>
+                                                        <p className="text-white mt-0.5 whitespace-pre-wrap break-words">
+                                                            {detailReport.uraian_pekerjaan || '-'}
+                                                        </p>
+                                                    </div>
+                                                    <div>
+                                                        <span className="text-[11px] text-slate-400">Catatan / Kendala:</span>
+                                                        <p className="text-slate-200 mt-0.5 whitespace-pre-wrap break-words">
+                                                            {detailReport.catatan || '-'}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            </div>
                                         </div>
                                     )}
                                 </div>

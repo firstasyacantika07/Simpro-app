@@ -80,7 +80,7 @@ export default function ProjectHeader({ onOpenMobileMenu }) {
                     </div>
                     <button
                         type="button"
-                        onClick={refreshWorkspace}
+                        onClick={() => refreshWorkspace?.()}
                         disabled={loading}
                         className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
                         title="Sinkronkan ulang data proyek"

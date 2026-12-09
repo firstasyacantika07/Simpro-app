@@ -47,21 +47,21 @@ export default function AuthLayout({
                         src={backgroundImage}
                         alt="Lokasi proyek konstruksi SIMPRO"
                         onError={() => setImgError(true)}
-                        className="absolute inset-0 w-full h-full object-cover grayscale contrast-110 opacity-30 pointer-events-none"
+                        className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
                     />
                 )}
-                <div className="absolute inset-0 bg-[#080d17]/75 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-br from-[#080d17]/75 via-[#080d17]/50 to-[#080d17]/80 pointer-events-none" />
 
                 {/* Brand Header */}
                 <div className="relative z-10 flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
+                    <div className="w-9 h-9 rounded-lg bg-blue-600/25 border border-blue-400/40 backdrop-blur-sm flex items-center justify-center text-blue-300 shrink-0">
                         <Building2 className="w-5 h-5" />
                     </div>
                     <div>
-                        <div className="text-base font-bold tracking-wide text-white leading-none">
+                        <div className="text-base font-bold tracking-wide text-white leading-none drop-shadow-sm">
                             SIMPRO
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-1 leading-none">
+                        <div className="text-[11px] text-slate-200/90 mt-1 leading-none">
                             Monitoring Proyek Konstruksi
                         </div>
                     </div>
@@ -69,24 +69,24 @@ export default function AuthLayout({
 
                 {/* Editorial Copy & Capabilities */}
                 <div className="relative z-10 my-auto max-w-lg py-8">
-                    <h1 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight text-white">
+                    <h1 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight text-white drop-shadow-sm">
                         {asideTitle}
                     </h1>
-                    <p className="text-sm xl:text-base text-slate-300 mt-3 leading-relaxed">
+                    <p className="text-sm xl:text-base text-slate-200 mt-3 leading-relaxed drop-shadow-sm">
                         {asideDescription}
                     </p>
 
-                    <div className="mt-8 pt-6 border-t border-slate-800 space-y-4">
+                    <div className="mt-8 pt-6 border-t border-white/15 space-y-4">
                         {HIGHLIGHTS.map((item) => (
                             <div key={item.title} className="flex items-start gap-3">
-                                <div className="w-6 h-6 rounded-md bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
+                                <div className="w-6 h-6 rounded-md bg-blue-600/25 border border-blue-400/40 backdrop-blur-sm flex items-center justify-center text-blue-300 shrink-0 mt-0.5">
                                     <CheckCircle2 className="w-3.5 h-3.5" />
                                 </div>
                                 <div>
-                                    <h2 className="text-sm font-semibold text-white">
+                                    <h2 className="text-sm font-semibold text-white drop-shadow-sm">
                                         {item.title}
                                     </h2>
-                                    <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                                    <p className="text-xs text-slate-200/90 mt-0.5 leading-relaxed">
                                         {item.desc}
                                     </p>
                                 </div>
@@ -96,9 +96,9 @@ export default function AuthLayout({
                 </div>
 
                 {/* Footer Copyright */}
-                <div className="relative z-10 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800/80 pt-5">
+                <div className="relative z-10 text-xs text-slate-200/90 flex items-center justify-between border-t border-white/15 pt-5">
                     <span>© {CURRENT_YEAR} SIMPRO</span>
-                    <span className="text-slate-500">Sistem Monitoring Proyek Terpadu</span>
+                    <span className="text-slate-300/90">Sistem Monitoring Proyek Terpadu</span>
                 </div>
             </aside>
 

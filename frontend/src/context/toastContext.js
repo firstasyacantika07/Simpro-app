@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import { isCanceledError, isPageUnloading } from '../api/axiosClient';
 
 const noop = () => '';
 
@@ -30,9 +31,31 @@ export function formatSafeErrorMessage(err, fallback = 'Terjadi kesalahan. Silak
         return clean;
     }
 
+    if (isCanceledError(err) || isPageUnloading()) {
+        return '';
+    }
+
     if (!err.response) {
-        if (err.code === 'ERR_CANCELED') return '';
-        return 'Koneksi ke server terputus. Pastikan layanan backend aktif dan periksa jaringan Anda.';
+        const errMsg = String(err.message || '');
+        if (
+            err.code === 'ECONNABORTED' ||
+            err.code === 'ETIMEDOUT' ||
+            /timeout/i.test(errMsg)
+        ) {
+            return 'Permintaan ke server melebihi batas waktu. Silakan coba beberapa saat lagi.';
+        }
+
+        const isNetworkFailure =
+            err.code === 'ERR_NETWORK' ||
+            err.code === 'ECONNREFUSED' ||
+            errMsg === 'Network Error' ||
+            (Boolean(err.isAxiosError) && Boolean(err.request));
+
+        if (isNetworkFailure) {
+            return 'Koneksi ke server terputus. Pastikan layanan backend aktif dan periksa jaringan Anda.';
+        }
+
+        return fallback;
     }
 
     const status = Number(err.response.status || 0);
