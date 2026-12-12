@@ -1254,29 +1254,28 @@ export default function SuperAdminPanel({ currentUser }) {
                                 totalItems={userPagination.total || users.length}
                                 totalPages={userPagination.total_pages || 1}
                             >
-                                <table className="simpro-table min-w-[1240px] text-left text-xs text-slate-300">
+                                <table className="simpro-table min-w-[1060px] text-left text-xs text-slate-300">
                                     <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                         <tr>
-                                            <th className="px-4 py-3 w-[16%]">Nama</th>
-                                            <th className="px-3 py-3 w-[18%]">Email</th>
-                                            <th className="px-3 py-3 w-[10%]">Role</th>
-                                            <th className="px-3 py-3 w-[14%]">Posisi Pekerjaan</th>
-                                            <th className="px-3 py-3 w-[14%]">Proyek Aktif</th>
+                                            <th className="px-4 py-3 w-[19%]">Nama</th>
+                                            <th className="px-3 py-3 w-[22%]">Email</th>
+                                            <th className="px-3 py-3 w-[11%]">Role</th>
+                                            <th className="px-3 py-3 w-[15%]">Posisi Pekerjaan</th>
+                                            <th className="px-3 py-3 w-[17%]">Proyek Aktif</th>
                                             <th className="px-3 py-3 w-[8%] text-center">Status</th>
-                                            <th className="px-3 py-3 w-[8%]">Tgl Registrasi</th>
-                                            <th className="px-4 py-3 w-[12%] text-right">Aksi</th>
+                                            <th className="px-4 py-3 w-[8%] text-right">Aksi</th>
                                         </tr>
                                     </thead>
                                 <tbody className="divide-y divide-slate-800/80">
                                     {usersLoading && users.length === 0 ? (
                                         <tr>
-                                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                            <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                                                 Memuat daftar pengguna...
                                             </td>
                                         </tr>
                                     ) : users.length === 0 ? (
                                         <tr>
-                                            <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                                            <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                                                 Tidak ada akun pengguna yang sesuai dengan filter.
                                             </td>
                                         </tr>
@@ -1425,29 +1424,26 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             {u.is_active ? 'Aktif' : 'Nonaktif'}
                                                         </button>
                                                     </td>
-                                                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-400">
-                                                        {formatDateId(u.created_at)}
-                                                    </td>
                                                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
                                                         <div className="inline-flex items-center justify-end gap-1.5">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => openEditUserModal(u)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-200 cursor-pointer transition-colors"
                                                                 title="Edit data pengguna"
+                                                                aria-label={`Edit pengguna ${u.nama}`}
                                                             >
                                                                 <Edit3 className="w-3.5 h-3.5" />
-                                                                <span>Edit</span>
                                                             </button>
                                                             <button
                                                                 type="button"
                                                                 disabled={isSelf}
                                                                 onClick={() => openDeleteUserModal(u)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/30 text-rose-300 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                                                                 title={isSelf ? 'Tidak dapat menghapus akun sendiri' : 'Hapus akun pengguna'}
+                                                                aria-label={isSelf ? 'Tidak dapat menghapus akun sendiri' : `Hapus pengguna ${u.nama}`}
                                                             >
                                                                 <Trash2 className="w-3.5 h-3.5" />
-                                                                <span>Hapus</span>
                                                             </button>
                                                         </div>
                                                     </td>
@@ -1720,10 +1716,11 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startEditRole(r)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium cursor-pointer transition-colors"
+                                                                title="Edit role"
+                                                                aria-label={`Edit role ${r.role_name}`}
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 cursor-pointer transition-colors"
                                                             >
                                                                 <Edit3 className="w-3.5 h-3.5" />
-                                                                <span>Edit</span>
                                                             </button>
                                                             <button
                                                                 type="button"
@@ -1735,13 +1732,13 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                           ? 'Role masih dipakai oleh anggota/pengguna aktif'
                                                                           : 'Hapus role'
                                                                 }
+                                                                aria-label={`Hapus role ${r.role_name}`}
                                                                 onClick={() =>
                                                                     handleDeleteRole(r.id, r.role_name)
                                                                 }
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-300 text-[11px] font-medium cursor-pointer transition-colors"
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-rose-500/40 text-rose-300 cursor-pointer transition-colors"
                                                             >
                                                                 <Trash2 className="w-3.5 h-3.5" />
-                                                                <span>Hapus</span>
                                                             </button>
                                                         </div>
                                                     )}

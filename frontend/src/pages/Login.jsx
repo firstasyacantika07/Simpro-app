@@ -13,9 +13,18 @@ import apiClient, {
     setAuthSession,
 } from '../api/axiosClient';
 import { resolvePostLoginPath } from '../utils/roleRouting';
-import { validatePasswordStrength } from '../utils/passwordValidation';
+import {
+    resolveIdleTimeoutMinutes,
+    saveIdleTimeoutMinutes,
+} from '../components/IdleSessionManager';
 
 const REMEMBER_IDENTIFIER_KEY = 'simpro_remember_identifier';
+
+function formatCountdown(seconds) {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 export default function Login() {
     const navigate = useNavigate();
@@ -26,6 +35,9 @@ export default function Login() {
         searchParams.get('invite_token') || searchParams.get('token') || ''
     ).trim();
     const sessionUpdatedNotice = searchParams.get('reason') === 'session_updated';
+    const idleTimeoutNotice = searchParams.get('reason') === 'idle_timeout';
+    const idleTimeoutNoticeMinutes =
+        Number(searchParams.get('minutes')) || resolveIdleTimeoutMinutes();
 
     const [identifier, setIdentifier] = useState(() => {
         try {
@@ -45,14 +57,21 @@ export default function Login() {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
+    const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
     const [showForgot, setShowForgot] = useState(false);
     const [resetEmail, setResetEmail] = useState('');
-    const [newPassword, setNewPassword] = useState('');
-    const [showNewPassword, setShowNewPassword] = useState(false);
     const [resetMsg, setResetMsg] = useState('');
     const [resetError, setResetError] = useState('');
     const [resetLoading, setResetLoading] = useState(false);
+
+    useEffect(() => {
+        if (lockoutSeconds <= 0) return undefined;
+        const timer = window.setInterval(() => {
+            setLockoutSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [lockoutSeconds]);
 
     useEffect(() => {
         let active = true;
@@ -141,6 +160,9 @@ export default function Login() {
                 return;
             }
 
+            if (res.data?.idleTimeoutMinutes) {
+                saveIdleTimeoutMinutes(res.data.idleTimeoutMinutes);
+            }
             setAuthSession({ accessToken, user });
             showSuccess(`Selamat datang, ${user.nama || 'Pengguna'}.`);
             navigate(resolvePostLoginPath(user), { replace: true });
@@ -151,9 +173,15 @@ export default function Login() {
                 setError(msg);
                 showError(msg);
             } else {
+                const status = err.response.status;
+                const data = err.response.data || {};
                 const msg =
-                    err.response?.data?.message ||
+                    data.message ||
                     'Login gagal. Periksa kembali kredensial Anda.';
+                if (status === 429) {
+                    const retrySec = Number(data.retryAfterSeconds) || 600;
+                    setLockoutSeconds(retrySec);
+                }
                 setError(msg);
                 notifyApiError(err, msg);
             }
@@ -167,10 +195,11 @@ export default function Login() {
         setResetMsg('');
         setResetError('');
 
-        const pwCheck = validatePasswordStrength(newPassword, { isUpdate: true });
-        if (!pwCheck.valid) {
-            setResetError(pwCheck.message);
-            showWarning(pwCheck.message);
+        const cleanEmail = resetEmail.trim();
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            const msg = 'Masukkan alamat email yang valid.';
+            setResetError(msg);
+            showWarning(msg);
             return;
         }
 
@@ -178,23 +207,17 @@ export default function Login() {
 
         try {
             const res = await apiClient.post('/api/auth/forgot-password', {
-                email: resetEmail.trim(),
-                newPassword,
+                email: cleanEmail,
             });
 
-            const msg = res.data?.message || 'Password berhasil diperbarui.';
+            const msg =
+                res.data?.message ||
+                'Jika email terdaftar, instruksi untuk mengatur ulang password akan dikirimkan ke alamat email Anda.';
             setResetMsg(msg);
-            showSuccess(msg);
-
-            setTimeout(() => {
-                setShowForgot(false);
-                setResetMsg('');
-                setResetError('');
-                setResetEmail('');
-                setNewPassword('');
-            }, 1800);
+            showSuccess(msg, { title: 'Permintaan Reset Password Berhasil' });
+            setResetEmail('');
         } catch (err) {
-            const msg = err.response?.data?.message || 'Gagal mereset password.';
+            const msg = err.response?.data?.message || 'Gagal mengirim permintaan reset password.';
             setResetError(msg);
             notifyApiError(err, msg);
         } finally {
@@ -223,6 +246,22 @@ export default function Login() {
                     </>
                 }
             >
+                {idleTimeoutNotice && (
+                    <div
+                        role="status"
+                        className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs px-3.5 py-2.5 rounded-lg mb-4 flex items-start gap-2 text-left"
+                    >
+                        <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                        <div>
+                            <div className="font-bold text-amber-200">Sesi Berakhir</div>
+                            <p className="mt-0.5">
+                                Anda telah logout secara otomatis karena tidak ada aktivitas selama{' '}
+                                {idleTimeoutNoticeMinutes} menit. Silakan login kembali.
+                            </p>
+                        </div>
+                    </div>
+                )}
+
                 {sessionUpdatedNotice && (
                     <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs px-3.5 py-2.5 rounded-lg mb-4 flex items-start gap-2 text-left">
                         <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
@@ -333,9 +372,28 @@ export default function Login() {
                         </label>
                     </div>
 
+                    {lockoutSeconds > 0 && (
+                        <div
+                            role="status"
+                            className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs px-3.5 py-2.5 rounded-lg space-y-1 text-left"
+                        >
+                            <div className="font-bold text-amber-200">
+                                Terlalu Banyak Percobaan Login
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                                <span>
+                                    Anda telah mencapai batas percobaan login. Silakan coba kembali dalam:
+                                </span>
+                                <span className="font-mono font-bold text-amber-300 tabular-nums shrink-0">
+                                    {formatCountdown(lockoutSeconds)}
+                                </span>
+                            </div>
+                        </div>
+                    )}
+
                     <button
                         type="submit"
-                        disabled={loading}
+                        disabled={loading || lockoutSeconds > 0}
                         className={`${AUTH_BUTTON_PRIMARY_CLASS} mt-2`}
                     >
                         {loading ? (
@@ -343,6 +401,8 @@ export default function Login() {
                                 <Loader2 className="w-4 h-4 animate-spin" />
                                 <span>Memproses...</span>
                             </>
+                        ) : lockoutSeconds > 0 ? (
+                            <span>Tunggu {formatCountdown(lockoutSeconds)}</span>
                         ) : (
                             <span>Masuk</span>
                         )}
@@ -376,10 +436,10 @@ export default function Login() {
                                         id="forgot-modal-title"
                                         className="text-base font-bold text-white"
                                     >
-                                        Reset Password
+                                        Lupa Password
                                     </h3>
                                     <p className="text-xs text-slate-400 mt-0.5">
-                                        Masukkan email terdaftar dan password baru Anda.
+                                        Masukkan email terdaftar Anda untuk menerima tautan reset password (berlaku 15 menit).
                                     </p>
                                 </div>
                             </div>
@@ -428,43 +488,6 @@ export default function Login() {
                                 />
                             </div>
 
-                            <div>
-                                <label
-                                    htmlFor="forgot-new-password"
-                                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                                >
-                                    Password Baru
-                                </label>
-                                <div className="relative">
-                                    <input
-                                        id="forgot-new-password"
-                                        type={showNewPassword ? 'text' : 'password'}
-                                        required
-                                        minLength={6}
-                                        placeholder="Min. 6 karakter (huruf & angka)"
-                                        className={`${AUTH_INPUT_CLASS} pr-10`}
-                                        value={newPassword}
-                                        onChange={(e) => setNewPassword(e.target.value)}
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowNewPassword((v) => !v)}
-                                        aria-label={
-                                            showNewPassword
-                                                ? 'Sembunyikan password baru'
-                                                : 'Tampilkan password baru'
-                                        }
-                                        className="p-1.5 rounded-md absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 transition cursor-pointer"
-                                    >
-                                        {showNewPassword ? (
-                                            <EyeOff className="w-4 h-4" />
-                                        ) : (
-                                            <Eye className="w-4 h-4" />
-                                        )}
-                                    </button>
-                                </div>
-                            </div>
-
                             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                                 <button
                                     type="button"
@@ -476,7 +499,7 @@ export default function Login() {
                                     }}
                                     className="px-4 py-2.5 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition cursor-pointer"
                                 >
-                                    Batal
+                                    Tutup
                                 </button>
                                 <button
                                     type="submit"
@@ -484,7 +507,7 @@ export default function Login() {
                                     className="px-4 py-2.5 text-xs font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg transition cursor-pointer inline-flex items-center justify-center gap-1.5"
                                 >
                                     {resetLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                    <span>{resetLoading ? 'Menyimpan...' : 'Simpan Password'}</span>
+                                    <span>{resetLoading ? 'Mengirim...' : 'Kirim Tautan Reset'}</span>
                                 </button>
                             </div>
                         </form>

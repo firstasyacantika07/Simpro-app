@@ -44,6 +44,7 @@ import autoTable from 'jspdf-autotable';
 import apiClient from '../../api/axiosClient';
 import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
+import BuildingProgressTableCard from '../../components/workspace/BuildingProgressTableCard';
 import UserAutocompleteInput from '../../components/UserAutocompleteInput';
 import { useToast } from '../../context/toastContext';
 import { formatDateId, getInvitationStatusMeta } from '../../utils/formatters';
@@ -63,6 +64,7 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         buildings,
         hasPermission,
         refreshWorkspace,
+        currentUser,
     } = useProjectWorkspace();
     const { showSuccess, showWarning, notifyApiError } = useToast();
 
@@ -568,6 +570,14 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                         </div>
                     </div>
 
+                    {/* Tabel Progres Setiap Bangunan */}
+                    <BuildingProgressTableCard
+                        project={project}
+                        projectId={projectId}
+                        buildings={buildings}
+                        memberships={currentUser?.memberships}
+                    />
+
                     {/* Project Analytics Charts */}
                     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
                         <div className="xl:col-span-6 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
@@ -977,7 +987,7 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                             </h3>
                             <button
                                 type="button"
-                                onClick={() => loadPmData()}
+                                onClick={() => { loadPmData(); refreshWorkspace(); }}
                                 className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
                             >
                                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -1019,10 +1029,11 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                                 <button
                                                     type="button"
                                                     onClick={() => handleRemoveMember(m.id, m.nama)}
-                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] cursor-pointer"
+                                                    title="Nonaktifkan anggota dari proyek"
+                                                    aria-label={`Nonaktifkan anggota ${m.nama}`}
+                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 cursor-pointer transition"
                                                 >
                                                     <UserMinus className="w-3.5 h-3.5" />
-                                                    <span>Nonaktifkan</span>
                                                 </button>
                                             </PermissionGuard>
                                         </td>
@@ -1112,10 +1123,11 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                                             onClick={() =>
                                                                 handleResendInvitation(inv.id, inv.invited_email)
                                                             }
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                                            title="Kirim ulang undangan"
+                                                            aria-label={`Kirim ulang undangan ke ${inv.invited_email}`}
+                                                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 cursor-pointer disabled:opacity-50 transition"
                                                         >
-                                                            <Send className="w-3 h-3" />
-                                                            <span>Kirim Ulang</span>
+                                                            <Send className="w-3.5 h-3.5" />
                                                         </button>
                                                     )}
                                                     {canCancel && (
@@ -1125,10 +1137,11 @@ export default function ProjectManagerPages({ section = 'overview' }) {
                                                             onClick={() =>
                                                                 handleCancelInvitation(inv.id, inv.invited_email)
                                                             }
-                                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                                            title="Batalkan undangan"
+                                                            aria-label={`Batalkan undangan untuk ${inv.invited_email}`}
+                                                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 cursor-pointer disabled:opacity-50 transition"
                                                         >
-                                                            <Ban className="w-3 h-3" />
-                                                            <span>Batalkan</span>
+                                                            <Ban className="w-3.5 h-3.5" />
                                                         </button>
                                                     )}
                                                     {!canResend && !canCancel && (

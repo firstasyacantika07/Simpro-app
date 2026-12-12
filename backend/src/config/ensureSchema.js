@@ -352,6 +352,45 @@ async function ensureSchema() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
+    // 11. Tabel auth_rate_limits (shared store MySQL untuk rate limiting login & reset password)
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS auth_rate_limits (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        scope VARCHAR(40) NOT NULL,
+        rate_key VARCHAR(191) NOT NULL,
+        attempts INT NOT NULL DEFAULT 0,
+        window_started_at DATETIME NOT NULL,
+        blocked_until DATETIME NULL DEFAULT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_auth_rate_scope_key (scope, rate_key),
+        KEY idx_auth_rate_blocked (blocked_until)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    // 12. Tabel password_reset_tokens untuk alur lupa password aman (SHA-256 hash, one-time, 15 menit)
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        token_hash CHAR(64) NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME NULL DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_prt_token_hash (token_hash),
+        KEY idx_prt_user_id (user_id),
+        KEY idx_prt_expires_at (expires_at),
+        CONSTRAINT fk_prt_user FOREIGN KEY (user_id)
+          REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    // 13. Kolom last_activity_at pada refresh_tokens untuk validasi idle timeout di backend
+    await ensureColumn(
+      'refresh_tokens',
+      'last_activity_at',
+      'ALTER TABLE refresh_tokens ADD COLUMN last_activity_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP AFTER expires_at'
+    ).catch(() => {});
+
     console.log('[DB SCHEMA] Verifikasi skema SIMPRO (Role & Posisi) selesai.');
   } catch (err) {
     console.warn('[DB SCHEMA WARN]:', err.message);

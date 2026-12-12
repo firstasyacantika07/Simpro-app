@@ -4,7 +4,6 @@ const { normalizePosisi } = require('../config/permissionCatalog');
 const { assertPmOwnsProject, expireStaleInvitations } = require('../services/invitationService');
 
 let cachedHasDeletedAt = null;
-let cachedHasProyekAnggota = null;
 
 async function checkUsersDeletedAtColumn() {
   if (cachedHasDeletedAt === true) return true;
@@ -18,22 +17,6 @@ async function checkUsersDeletedAtColumn() {
     );
     cachedHasDeletedAt = Number(row?.cnt || 0) > 0;
     return cachedHasDeletedAt;
-  } catch {
-    return false;
-  }
-}
-
-async function checkProyekAnggotaTable() {
-  if (cachedHasProyekAnggota !== null) return cachedHasProyekAnggota;
-  try {
-    const [[row]] = await db.query(
-      `SELECT COUNT(*) AS cnt
-       FROM INFORMATION_SCHEMA.TABLES
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME = 'proyek_anggota'`
-    );
-    cachedHasProyekAnggota = Number(row?.cnt || 0) > 0;
-    return cachedHasProyekAnggota;
   } catch {
     return false;
   }
@@ -86,10 +69,7 @@ async function searchUsers(req, res) {
       });
     }
 
-    const [hasDeletedAt, hasProyekAnggota] = await Promise.all([
-      checkUsersDeletedAtColumn(),
-      projectId ? checkProyekAnggotaTable() : Promise.resolve(false),
-    ]);
+    const hasDeletedAt = await checkUsersDeletedAtColumn();
 
     if (projectId) {
       await expireStaleInvitations(db);
@@ -120,18 +100,6 @@ async function searchUsers(req, res) {
         )`
       );
       filterParams.push(projectId);
-
-      if (hasProyekAnggota) {
-        conditions.push(
-          `NOT EXISTS (
-            SELECT 1 FROM proyek_anggota pa
-            WHERE pa.proyek_id = ?
-              AND pa.status IN ('active', 'accepted')
-              AND (pa.user_id = u.id OR LOWER(pa.email) = LOWER(u.email))
-          )`
-        );
-        filterParams.push(projectId);
-      }
 
       conditions.push(
         `NOT EXISTS (

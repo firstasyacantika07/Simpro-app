@@ -1,6 +1,11 @@
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
 const db = require('../config/db');
+const {
+  clearLoginFailuresForUser,
+} = require('../middleware/rateLimitMiddleware');
 const {
   REFRESH_COOKIE_NAME,
   getJwtSecret,
@@ -43,7 +48,15 @@ function getClientIp(req) {
   return String(req.ip || '').slice(0, 64);
 }
 
-async function getUserProjectMemberships(userId, email = '') {
+function getSessionIdleTimeoutMinutes() {
+  const raw = Number(process.env.SESSION_IDLE_TIMEOUT_MINUTES);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 1440) {
+    return Math.round(raw);
+  }
+  return 30;
+}
+
+async function getUserProjectMemberships(userId) {
   const [rows] = await db.query(
     `SELECT pm.project_id, pm.role_code, pm.status, p.nama_proyek, p.lokasi, p.status AS status_proyek
      FROM project_members pm
@@ -56,21 +69,7 @@ async function getUserProjectMemberships(userId, email = '') {
     [userId]
   );
 
-  if (rows.length > 0) return rows;
-
-  const [legacyRows] = await db.query(
-    `SELECT pa.proyek_id AS project_id, pa.role_proyek AS role_code, pa.status,
-            p.nama_proyek, p.lokasi, p.status AS status_proyek
-     FROM proyek_anggota pa
-     INNER JOIN proyek p ON p.id = pa.proyek_id
-     WHERE (pa.user_id = ? OR LOWER(pa.email) = LOWER(?))
-       AND pa.status IN ('active', 'accepted')
-       AND p.deleted_at IS NULL
-       AND COALESCE(p.is_archived, 0) = 0
-     ORDER BY pa.proyek_id ASC`,
-    [userId, email || '']
-  );
-  return legacyRows;
+  return rows;
 }
 
 async function buildEnrichedUserContext(userRow, preferredProjectId = null) {
@@ -153,17 +152,36 @@ async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayloa
   const { accessToken, expiresIn, expiresAt } = buildAccessToken(user);
   const { refreshToken, tokenHash, expiresAtDate } = buildRefreshToken(user);
 
-  await db.query(
-    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, user_agent, ip_address)
-     VALUES (?, ?, ?, ?, ?)`,
-    [
-      user.id,
-      tokenHash,
-      expiresAtDate,
-      String(req.headers['user-agent'] || '').slice(0, 255),
-      getClientIp(req),
-    ]
-  );
+  const idleTimeoutMinutes = getSessionIdleTimeoutMinutes();
+  try {
+    await db.query(
+      `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, last_activity_at, user_agent, ip_address)
+       VALUES (?, ?, ?, NOW(), ?, ?)`,
+      [
+        user.id,
+        tokenHash,
+        expiresAtDate,
+        String(req.headers['user-agent'] || '').slice(0, 255),
+        getClientIp(req),
+      ]
+    );
+  } catch (colErr) {
+    if (colErr?.code === 'ER_BAD_FIELD_ERROR') {
+      await db.query(
+        `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, user_agent, ip_address)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          user.id,
+          tokenHash,
+          expiresAtDate,
+          String(req.headers['user-agent'] || '').slice(0, 255),
+          getClientIp(req),
+        ]
+      );
+    } else {
+      throw colErr;
+    }
+  }
 
   res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions(req));
 
@@ -174,6 +192,7 @@ async function issueAuthSession(req, res, userRow, statusCode = 200, extraPayloa
     token: accessToken,
     expiresIn,
     expiresAt,
+    idleTimeoutMinutes,
     user: {
       ...user,
       pending_invitations: pendingInvitations,
@@ -208,8 +227,28 @@ async function login(req, res) {
     );
 
     if (!rows || rows.length === 0) {
+      const failInfo = req.recordLoginFailure ? await req.recordLoginFailure() : null;
+      if (failInfo?.blocked) {
+        await logActivity(db, {
+          actorUserId: null,
+          actorRole: 'anonymous',
+          action: 'LOGIN_RATE_LIMITED',
+          entityType: 'users',
+          details: { identifier: identifier.toLowerCase().slice(0, 120) },
+          ipAddress: getClientIp(req),
+        });
+        res.setHeader('Retry-After', String(failInfo.retryAfterSeconds));
+        return res.status(429).json({
+          message: `Anda telah mencapai batas percobaan login. Silakan coba kembali setelah ${Math.ceil(
+            failInfo.retryAfterSeconds / 60
+          )} menit.`,
+          code: 'TOO_MANY_LOGIN_ATTEMPTS',
+          retryAfterSeconds: failInfo.retryAfterSeconds,
+          blockedUntil: failInfo.blockedUntil,
+        });
+      }
       return res.status(401).json({
-        message: 'Akun tidak ditemukan atau kredensial tidak valid.',
+        message: 'Nama/email atau password tidak sesuai.',
       });
     }
 
@@ -227,9 +266,34 @@ async function login(req, res) {
 
     const isPasswordValid = await bcrypt.compare(password, String(userRow.password || ''));
     if (!isPasswordValid) {
+      const failInfo = req.recordLoginFailure ? await req.recordLoginFailure() : null;
+      if (failInfo?.blocked) {
+        await logActivity(db, {
+          actorUserId: null,
+          actorRole: 'anonymous',
+          action: 'LOGIN_RATE_LIMITED',
+          entityType: 'users',
+          details: { identifier: identifier.toLowerCase().slice(0, 120) },
+          ipAddress: getClientIp(req),
+        });
+        res.setHeader('Retry-After', String(failInfo.retryAfterSeconds));
+        return res.status(429).json({
+          message: `Anda telah mencapai batas percobaan login. Silakan coba kembali setelah ${Math.ceil(
+            failInfo.retryAfterSeconds / 60
+          )} menit.`,
+          code: 'TOO_MANY_LOGIN_ATTEMPTS',
+          retryAfterSeconds: failInfo.retryAfterSeconds,
+          blockedUntil: failInfo.blockedUntil,
+        });
+      }
       return res.status(401).json({
-        message: 'Password tidak sesuai.',
+        message: 'Nama/email atau password tidak sesuai.',
       });
+    }
+
+    // Login berhasil -> reset catatan kegagalan agar tidak terkena blokir
+    if (req.clearLoginFailures) {
+      await req.clearLoginFailures([userRow.email, userRow.nama]);
     }
 
     if (inviteToken) {
@@ -422,8 +486,13 @@ async function refresh(req, res) {
     const decoded = verifyRefreshToken(rawRefreshToken);
     const currentHash = hashToken(rawRefreshToken);
 
+    const idleTimeoutMinutes = getSessionIdleTimeoutMinutes();
+    const idleTimeoutSeconds = idleTimeoutMinutes * 60;
+
     const [tokenRows] = await db.query(
-      `SELECT id, user_id, expires_at, revoked_at
+      `SELECT id, user_id, expires_at, revoked_at,
+              (expires_at <= NOW()) AS is_expired,
+              TIMESTAMPDIFF(SECOND, COALESCE(last_activity_at, created_at), NOW()) AS idle_seconds
        FROM refresh_tokens
        WHERE token_hash = ?
        LIMIT 1`,
@@ -437,9 +506,25 @@ async function refresh(req, res) {
       });
     }
 
-    if (new Date(tokenRecord.expires_at).getTime() <= Date.now()) {
+    if (Number(tokenRecord.is_expired) === 1) {
+      await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [
+        tokenRecord.id,
+      ]);
       return res.status(401).json({
         message: 'Refresh token sudah kedaluwarsa.',
+      });
+    }
+
+    // Validasi idle timeout di backend: sesi yang kedaluwarsa karena tidak aktif tidak dapat diperpanjang
+    if (Number(tokenRecord.idle_seconds || 0) >= idleTimeoutSeconds) {
+      await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [
+        tokenRecord.id,
+      ]);
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+      return res.status(401).json({
+        message: `Anda telah logout secara otomatis karena tidak ada aktivitas selama ${idleTimeoutMinutes} menit. Silakan login kembali.`,
+        code: 'SESSION_IDLE_EXPIRED',
+        idleTimeoutMinutes,
       });
     }
 
@@ -774,14 +859,393 @@ async function updateProfile(req, res) {
   }
 }
 
+const PASSWORD_RESET_TTL_MINUTES = 15;
+
+function resolveAppBaseUrl() {
+  const raw =
+    process.env.APP_URL ||
+    String(process.env.CLIENT_URL || 'http://localhost:5173')
+      .split(',')[0]
+      .trim();
+  return String(raw || 'http://localhost:5173').replace(/\/+$/, '');
+}
+
+function createResetMailTransporter() {
+  const host = process.env.SMTP_HOST?.trim();
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS?.replace(/\s+/g, '');
+  if (!host || !user || !pass) {
+    return null;
+  }
+  const port = Number(process.env.SMTP_PORT) || 587;
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+}
+
+async function sendPasswordResetEmail(toEmail, userName, resetUrl) {
+  const transporter = createResetMailTransporter();
+  if (!transporter) {
+    console.warn('[PASSWORD RESET] SMTP belum dikonfigurasi; email reset tidak dikirim.');
+    return false;
+  }
+  const from = process.env.SMTP_FROM || process.env.SMTP_USER;
+  await transporter.sendMail({
+    from,
+    to: toEmail,
+    subject: 'Reset Password Akun SIMPRO',
+    text: [
+      `Halo ${userName || 'Pengguna'},`,
+      '',
+      'Anda menerima email ini karena terdapat permintaan untuk mengatur ulang password akun SIMPRO Anda.',
+      '',
+      'Klik atau buka tautan berikut untuk membuat password baru:',
+      resetUrl,
+      '',
+      `Tautan ini hanya berlaku selama ${PASSWORD_RESET_TTL_MINUTES} menit dan hanya dapat digunakan satu kali.`,
+      '',
+      'Jika Anda tidak merasa melakukan permintaan ini, abaikan email ini.',
+    ].join('\n'),
+    html: `
+      <div style="font-family:Arial,sans-serif;max-width:540px;margin:0 auto;color:#0f172a;line-height:1.6;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+        <div style="font-size:12px;font-weight:bold;letter-spacing:1px;color:#2563eb;text-transform:uppercase;margin-bottom:4px;">SIMPRO · Sistem Informasi Monitoring Proyek</div>
+        <h2 style="color:#0f172a;margin:0 0 12px;">Reset Password</h2>
+        <p>Halo <strong>${String(userName || 'Pengguna').replace(/</g, '&lt;')}</strong>,</p>
+        <p>Anda menerima email ini karena terdapat permintaan untuk mengatur ulang password akun SIMPRO Anda.</p>
+        <p>Klik tombol Reset Password di bawah ini untuk membuat password baru:</p>
+        <p style="margin:24px 0;">
+          <a href="${resetUrl}" style="background:#2563eb;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold;display:inline-block;">
+            Reset Password
+          </a>
+        </p>
+        <p style="font-size:12px;color:#334155;">Atau salin tautan berikut ke browser Anda:<br/><a href="${resetUrl}" style="color:#2563eb;word-break:break-all;">${resetUrl}</a></p>
+        <p style="font-size:12px;color:#475569;margin-top:16px;">Tautan ini hanya berlaku selama <strong>${PASSWORD_RESET_TTL_MINUTES} menit</strong> dan hanya dapat digunakan satu kali.</p>
+        <p style="font-size:12px;color:#64748b;">Jika Anda tidak merasa melakukan permintaan ini, abaikan email ini.</p>
+      </div>
+    `,
+  });
+  return true;
+}
+
+// POST /api/auth/forgot-password
+async function requestPasswordReset(req, res) {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const genericResponse = {
+    message: 'Jika email terdaftar, instruksi reset password akan dikirim ke email Anda.',
+  };
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({
+      message: 'Masukkan alamat email yang valid.',
+    });
+  }
+
+  try {
+    const [rows] = await db.query(
+      `SELECT id, nama, email, is_active, deleted_at
+       FROM users
+       WHERE LOWER(email) = ?
+       LIMIT 1`,
+      [email]
+    );
+
+    const userRow = rows?.[0];
+    if (!userRow || userRow.deleted_at || Number(userRow.is_active) === 0) {
+      // Respons identik agar tidak membocorkan keberadaan email
+      return res.status(200).json(genericResponse);
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MINUTES * 60 * 1000);
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      // Batalkan seluruh token reset sebelumnya yang belum dipakai untuk akun ini
+      await conn.query(
+        `UPDATE password_reset_tokens
+         SET used_at = NOW()
+         WHERE user_id = ? AND used_at IS NULL`,
+        [userRow.id]
+      );
+      await conn.query(
+        `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
+        [userRow.id, tokenHash, PASSWORD_RESET_TTL_MINUTES]
+      );
+      await conn.commit();
+    } catch (txErr) {
+      await conn.rollback();
+      throw txErr;
+    } finally {
+      conn.release();
+    }
+
+    const resetUrl = `${resolveAppBaseUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    try {
+      await sendPasswordResetEmail(userRow.email, userRow.nama, resetUrl);
+    } catch (mailErr) {
+      console.warn('[PASSWORD RESET MAIL WARN]:', mailErr.message);
+    }
+
+    await logActivity(db, {
+      actorUserId: userRow.id,
+      actorRole: 'user',
+      action: 'PASSWORD_RESET_REQUESTED',
+      entityType: 'users',
+      entityId: userRow.id,
+      ipAddress: getClientIp(req),
+    });
+
+    return res.status(200).json(genericResponse);
+  } catch (err) {
+    console.error('Request password reset error:', err.message);
+    return res.status(500).json({
+      message: 'Terjadi kesalahan saat memproses permintaan reset password.',
+    });
+  }
+}
+
+// GET /api/auth/reset-password/validate?token=...
+async function validateResetPasswordToken(req, res) {
+  const rawToken = String(req.query?.token || '').trim();
+  if (!rawToken || rawToken.length < 32) {
+    return res.status(400).json({
+      valid: false,
+      message: 'Tautan reset password tidak valid atau sudah kedaluwarsa.',
+    });
+  }
+
+  try {
+    const tokenHash = hashToken(rawToken);
+    const [rows] = await db.query(
+      `SELECT prt.id,
+              (prt.expires_at <= NOW()) AS is_expired,
+              prt.used_at,
+              u.is_active,
+              u.deleted_at
+       FROM password_reset_tokens prt
+       INNER JOIN users u ON u.id = prt.user_id
+       WHERE prt.token_hash = ?
+       LIMIT 1`,
+      [tokenHash]
+    );
+
+    const row = rows?.[0];
+    if (
+      !row ||
+      row.used_at ||
+      row.deleted_at ||
+      Number(row.is_active) === 0 ||
+      Number(row.is_expired) === 1
+    ) {
+      return res.status(400).json({
+        valid: false,
+        message: 'Tautan reset password tidak valid atau sudah kedaluwarsa.',
+      });
+    }
+
+    return res.status(200).json({ valid: true });
+  } catch (err) {
+    console.error('Validate reset token error:', err.message);
+    return res.status(500).json({
+      valid: false,
+      message: 'Gagal memverifikasi tautan reset password.',
+    });
+  }
+}
+
+// POST /api/auth/reset-password
+async function resetPassword(req, res) {
+  const rawToken = String(req.body?.token || '').trim();
+  const newPassword = String(req.body?.newPassword ?? '');
+  const confirmPassword = String(req.body?.confirmPassword ?? '');
+
+  if (!rawToken || rawToken.length < 32) {
+    return res.status(400).json({
+      message: 'Token reset password tidak valid atau wajib disertakan.',
+    });
+  }
+
+  if (!newPassword || !confirmPassword) {
+    return res.status(400).json({
+      message: 'Password baru dan konfirmasi password wajib diisi.',
+    });
+  }
+
+  if (newPassword !== confirmPassword) {
+    return res.status(400).json({
+      message: 'Konfirmasi password tidak cocok dengan password baru.',
+    });
+  }
+
+  const pwCheck = validatePasswordStrength(newPassword, { isUpdate: true });
+  if (!pwCheck.valid) {
+    return res.status(400).json({ message: pwCheck.message });
+  }
+
+  const tokenHash = hashToken(rawToken);
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+
+    const [rows] = await conn.query(
+      `SELECT prt.id AS token_id, prt.user_id,
+              (prt.expires_at <= NOW()) AS is_expired,
+              prt.used_at,
+              u.email, u.nama, u.role, u.is_active, u.deleted_at
+       FROM password_reset_tokens prt
+       INNER JOIN users u ON u.id = prt.user_id
+       WHERE prt.token_hash = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [tokenHash]
+    );
+
+    const row = rows?.[0];
+    if (
+      !row ||
+      row.used_at ||
+      row.deleted_at ||
+      Number(row.is_active) === 0 ||
+      Number(row.is_expired) === 1
+    ) {
+      await conn.rollback();
+      return res.status(400).json({
+        message: 'Tautan reset password tidak valid, sudah digunakan, atau telah kedaluwarsa.',
+      });
+    }
+
+    const [markRes] = await conn.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE id = ? AND used_at IS NULL`,
+      [row.token_id]
+    );
+    if (!markRes.affectedRows) {
+      await conn.rollback();
+      return res.status(400).json({
+        message: 'Tautan reset password sudah digunakan sebelumnya.',
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await conn.query(
+      `UPDATE users
+       SET password = ?,
+           token_version = COALESCE(token_version, 1) + 1,
+           updated_at = NOW()
+       WHERE id = ?`,
+      [hashedPassword, row.user_id]
+    );
+
+    // Cabut seluruh sesi refresh token lama pengguna agar sesi lama tidak dapat dipakai lagi
+    await conn.query(
+      `UPDATE refresh_tokens
+       SET revoked_at = NOW()
+       WHERE user_id = ? AND revoked_at IS NULL`,
+      [row.user_id]
+    );
+
+    // Nonaktifkan seluruh token reset tersisa milik pengguna
+    await conn.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE user_id = ? AND used_at IS NULL`,
+      [row.user_id]
+    );
+
+    await conn.commit();
+
+    await clearLoginFailuresForUser([row.email, row.nama]);
+    await logActivity(db, {
+      actorUserId: row.user_id,
+      actorRole: row.role || 'user',
+      action: 'PASSWORD_RESET_COMPLETED',
+      entityType: 'users',
+      entityId: row.user_id,
+      ipAddress: getClientIp(req),
+    });
+
+    return res.status(200).json({
+      message: 'Password berhasil diperbarui. Seluruh sesi lama telah dicabut, silakan login dengan password baru.',
+    });
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('Reset password error:', err.message);
+    return res.status(500).json({
+      message: 'Terjadi kesalahan pada server saat mereset password.',
+    });
+  } finally {
+    conn.release();
+  }
+}
+
+async function recordSessionActivity(req, res) {
+  const idleTimeoutMinutes = getSessionIdleTimeoutMinutes();
+  const idleTimeoutSeconds = idleTimeoutMinutes * 60;
+  const rawRefreshToken = req.cookies?.[REFRESH_COOKIE_NAME] || '';
+
+  if (!rawRefreshToken) {
+    return res.status(200).json({ ok: true, idleTimeoutMinutes });
+  }
+
+  try {
+    const tokenHash = hashToken(rawRefreshToken);
+    const [rows] = await db.query(
+      `SELECT id, revoked_at,
+              TIMESTAMPDIFF(SECOND, COALESCE(last_activity_at, created_at), NOW()) AS idle_seconds
+       FROM refresh_tokens
+       WHERE token_hash = ? AND user_id = ?
+       LIMIT 1`,
+      [tokenHash, req.user.id]
+    );
+
+    const record = rows?.[0];
+    if (!record || record.revoked_at) {
+      return res.status(401).json({
+        message: 'Sesi Anda telah berakhir. Silakan login kembali.',
+        code: 'SESSION_REVOKED',
+      });
+    }
+
+    if (Number(record.idle_seconds || 0) >= idleTimeoutSeconds) {
+      await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [record.id]);
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+      return res.status(401).json({
+        message: `Anda telah logout secara otomatis karena tidak ada aktivitas selama ${idleTimeoutMinutes} menit. Silakan login kembali.`,
+        code: 'SESSION_IDLE_EXPIRED',
+        idleTimeoutMinutes,
+      });
+    }
+
+    await db.query('UPDATE refresh_tokens SET last_activity_at = NOW() WHERE id = ?', [record.id]);
+    return res.status(200).json({ ok: true, idleTimeoutMinutes });
+  } catch (err) {
+    if (err?.code === 'ER_BAD_FIELD_ERROR') {
+      return res.status(200).json({ ok: true, idleTimeoutMinutes });
+    }
+    return res.status(500).json({ message: 'Gagal memperbarui aktivitas sesi.' });
+  }
+}
+
 module.exports = {
   login,
   register,
   verifyInvite,
   refresh,
+  recordSessionActivity,
   logout,
   getProfile,
   updateProfile,
+  requestPasswordReset,
+  validateResetPasswordToken,
+  resetPassword,
   buildEnrichedUserContext,
   issueAuthSession,
 };

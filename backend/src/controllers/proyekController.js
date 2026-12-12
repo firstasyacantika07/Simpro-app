@@ -80,8 +80,8 @@ async function getAllProjects(req, res) {
         } else {
             const [rows] = await db.query(
                 `SELECT DISTINCT p.*,
-                        COALESCE(pm.role_code, pa.role_proyek) AS role_di_proyek,
-                        COALESCE(pm.status, pa.status) AS status_keanggotaan,
+                        pm.role_code AS role_di_proyek,
+                        pm.status AS status_keanggotaan,
                         COALESCE(
                             (SELECT COALESCE(u_mgr.nama, u_mgr.email)
                              FROM project_members pm_mgr
@@ -99,16 +99,11 @@ async function getAllProjects(req, res) {
                         (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress
                  FROM proyek p
                  LEFT JOIN users u_creator ON u_creator.id = p.created_by
-                 LEFT JOIN project_members pm
+                 INNER JOIN project_members pm
                    ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'active'
-                 LEFT JOIN proyek_anggota pa
-                   ON pa.proyek_id = p.id
-                  AND (pa.user_id = ? OR LOWER(pa.email) = LOWER(?))
-                  AND pa.status IN ('active', 'accepted')
                  WHERE (${deletedFilter})
-                   AND (pm.id IS NOT NULL OR pa.id IS NOT NULL)
                  ORDER BY p.created_at DESC, p.id DESC`,
-                [req.user.id, req.user.id, req.user.email || '']
+                [req.user.id]
             );
 
             const rolePermCache = new Map();
@@ -235,33 +230,89 @@ async function getActiveRolesForWorkspace(req, res) {
     }
 }
 
+async function fetchSyncedBuildingsProgress(projectId) {
+    const [rows] = await db.query(
+        `WITH building_totals AS (
+            SELECT
+                ph.bangunan_id,
+                ROUND(
+                    LEAST(100, GREATEST(0, COALESCE(SUM(ph.bobot_realisasi), 0))),
+                    2
+                ) AS total_progres,
+                MAX(ph.tanggal_laporan) AS last_report_date,
+                COUNT(ph.id) AS report_count
+            FROM progress_harian ph
+            WHERE ph.proyek_id = ?
+              AND ph.bangunan_id IS NOT NULL
+              AND COALESCE(ph.status, 'submitted') = 'submitted'
+            GROUP BY ph.bangunan_id
+        )
+        SELECT
+            pb.id,
+            pb.id AS bangunan_id,
+            pb.proyek_id,
+            pb.nama_bangunan,
+            COALESCE(bt.total_progres, 0) AS persentase_progres,
+            bt.last_report_date,
+            COALESCE(bt.report_count, 0) AS report_count,
+            CASE
+                WHEN COALESCE(bt.total_progres, 0) >= 100 THEN 'Selesai'
+                WHEN COALESCE(bt.total_progres, 0) > 0 THEN 'Berjalan'
+                ELSE 'Belum Dimulai'
+            END AS status_progres,
+            pb.created_at
+        FROM proyek_bangunan pb
+        LEFT JOIN building_totals bt
+          ON bt.bangunan_id = pb.id
+        WHERE pb.proyek_id = ?
+        ORDER BY pb.id ASC`,
+        [projectId, projectId]
+    );
+
+    const normalized = rows.map((r) => ({
+        ...r,
+        persentase_progres: Number(r.persentase_progres || 0),
+        report_count: Number(r.report_count || 0),
+    }));
+
+    // Sinkronisasi ringan jika ada nilai proyek_bangunan.persentase_progres lama yang belum sesuai akumulasi
+    if (normalized.length > 0) {
+        const avgProgress = Number(
+            Math.min(
+                100,
+                Math.max(
+                    0,
+                    normalized.reduce((acc, b) => acc + b.persentase_progres, 0) / normalized.length
+                )
+            ).toFixed(2)
+        );
+        await Promise.all([
+            ...normalized.map((b) =>
+                db.query(
+                    `UPDATE proyek_bangunan
+                     SET persentase_progres = ?
+                     WHERE id = ? AND proyek_id = ? AND persentase_progres <> ?`,
+                    [b.persentase_progres, b.id, projectId, b.persentase_progres]
+                )
+            ),
+            db.query(
+                `UPDATE proyek
+                 SET persentase_progres = ?
+                 WHERE id = ? AND persentase_progres <> ?`,
+                [avgProgress, projectId, avgProgress]
+            ),
+        ]).catch(() => {});
+    }
+
+    return normalized;
+}
+
 async function getBangunanByProject(req, res) {
     const { id } = req.params;
     try {
-        const [rows] = await db.query(
-            `SELECT pb.id,
-              pb.proyek_id,
-              pb.nama_bangunan,
-              COALESCE(
-                  (
-                      SELECT ph.bobot_realisasi
-                      FROM progress_harian ph
-                      WHERE ph.proyek_id = pb.proyek_id
-                        AND (ph.bangunan_id = pb.id OR LOWER(ph.nama_bangunan) = LOWER(pb.nama_bangunan))
-                      ORDER BY ph.tanggal_laporan DESC, ph.id DESC
-                      LIMIT 1
-                  ),
-                  pb.persentase_progres,
-                  0
-              ) AS persentase_progres,
-              pb.created_at
-       FROM proyek_bangunan pb
-       WHERE pb.proyek_id = ?
-       ORDER BY pb.id ASC`,
-            [id]
-        );
-        const enrichedRows = await attachProgressImages(rows);
-        return res.json(enrichedRows);
+        res.set('Cache-Control', 'no-store');
+        const rows = await fetchSyncedBuildingsProgress(id);
+        return res.json(rows);
     } catch (error) {
         return res.status(500).json({
             message: 'Gagal memuat daftar bangunan',
@@ -983,13 +1034,21 @@ async function getProjectWorkspaceContext(req, res) {
             permissions = await getPermissionsForRole(isSuper ? 'super_admin' : posisi || roleCode);
         }
 
-        const [buildings] = await db.query(
-            `SELECT id, proyek_id, nama_bangunan, persentase_progres, created_at
-             FROM proyek_bangunan
-             WHERE proyek_id = ?
-             ORDER BY id ASC`,
-            [id]
-        );
+        res.set('Cache-Control', 'no-store');
+        const buildings = await fetchSyncedBuildingsProgress(id);
+        if (buildings.length > 0) {
+            const avgProj = Number(
+                Math.min(
+                    100,
+                    Math.max(
+                        0,
+                        buildings.reduce((acc, b) => acc + b.persentase_progres, 0) /
+                            buildings.length
+                    )
+                ).toFixed(2)
+            );
+            project.persentase_progres = avgProj;
+        }
 
         let members = [];
         try {

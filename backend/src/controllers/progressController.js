@@ -105,21 +105,19 @@ async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
     if (!proyekId) return;
 
     if (bangunanId) {
-        const [latestBuildingRows] = await db.query(
-            `SELECT bobot_realisasi
+        const [sumRows] = await db.query(
+            `SELECT ROUND(
+                        LEAST(100, GREATEST(0, COALESCE(SUM(bobot_realisasi), 0))),
+                        2
+                    ) AS total_progres
              FROM progress_harian
              WHERE proyek_id = ?
                AND bangunan_id = ?
-               AND COALESCE(status, 'submitted') = 'submitted'
-             ORDER BY tanggal_laporan DESC, id DESC
-             LIMIT 1`,
+               AND COALESCE(status, 'submitted') = 'submitted'`,
             [proyekId, bangunanId]
         );
 
-        const buildingProgress =
-            latestBuildingRows.length > 0
-                ? Number(latestBuildingRows[0].bobot_realisasi) || 0
-                : 0;
+        const buildingProgress = Number(sumRows?.[0]?.total_progres || 0);
 
         await db.query(
             `UPDATE proyek_bangunan
@@ -141,7 +139,9 @@ async function syncBuildingAndProjectProgress(proyekId, bangunanId) {
             (sum, row) => sum + (Number(row.persentase_progres) || 0),
             0
         );
-        const avgProgress = Number((total / buildings.length).toFixed(2));
+        const avgProgress = Number(
+            Math.min(100, Math.max(0, total / buildings.length)).toFixed(2)
+        );
         await db.query(
             `UPDATE proyek
              SET persentase_progres = ?

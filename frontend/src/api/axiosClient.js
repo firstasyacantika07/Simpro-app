@@ -155,6 +155,14 @@ apiClient.interceptors.response.use(
             }
             return Promise.reject(error);
         }
+        if (errorCode === 'SESSION_IDLE_EXPIRED') {
+            clearAuthSession();
+            const mins = Number(error?.response?.data?.idleTimeoutMinutes) || 30;
+            if (window.location.pathname !== '/login') {
+                window.location.replace(`/login?reason=idle_timeout&minutes=${mins}`);
+            }
+            return Promise.reject(error);
+        }
 
         const reqUrl = String(originalRequest.url || '');
         const isAuthEndpoint =

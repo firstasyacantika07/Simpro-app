@@ -1589,20 +1589,20 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleOpenKmEdit(tx)}
-                                                                    title="Edit Data Material Ini"
-                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                    title="Edit transaksi material"
+                                                                    aria-label={`Edit transaksi #${tx.id}`}
+                                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 cursor-pointer transition"
                                                                 >
-                                                                    <Pencil className="w-3 h-3 shrink-0" />
-                                                                    <span>Edit</span>
+                                                                    <Pencil className="w-3.5 h-3.5 shrink-0" />
                                                                 </button>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setKmDeleteTx(tx)}
-                                                                    title="Hapus Data Material Ini"
-                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                    title="Hapus transaksi material"
+                                                                    aria-label={`Hapus transaksi #${tx.id}`}
+                                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 cursor-pointer transition"
                                                                 >
-                                                                    <Trash2 className="w-3 h-3 shrink-0" />
-                                                                    <span>Hapus</span>
+                                                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
                                                                 </button>
                                                             </div>
                                                         </PermissionGuard>
@@ -2139,10 +2139,11 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                 <button
                                                     type="button"
                                                     onClick={() => setSelectedTransaction(row)}
-                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
+                                                    title="Lihat detail transaksi"
+                                                    aria-label={`Lihat detail transaksi ${row.nama_material || ''}`}
+                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition"
                                                 >
                                                     <Eye className="w-3.5 h-3.5 shrink-0" />
-                                                    <span>Detail</span>
                                                 </button>
                                             </td>
                                         </tr>
@@ -2677,18 +2678,20 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleOpenKmEdit(tx)}
-                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                    title="Edit transaksi material"
+                                                                    aria-label={`Edit transaksi #${tx.id}`}
+                                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 cursor-pointer transition"
                                                                 >
-                                                                    <Pencil className="w-3 h-3 shrink-0" />
-                                                                    <span>Edit</span>
+                                                                    <Pencil className="w-3.5 h-3.5 shrink-0" />
                                                                 </button>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setKmDeleteTx(tx)}
-                                                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition"
+                                                                    title="Hapus transaksi material"
+                                                                    aria-label={`Hapus transaksi #${tx.id}`}
+                                                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 cursor-pointer transition"
                                                                 >
-                                                                    <Trash2 className="w-3 h-3 shrink-0" />
-                                                                    <span>Hapus</span>
+                                                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
                                                                 </button>
                                                             </div>
                                                         </PermissionGuard>

@@ -44,9 +44,6 @@ async function syncUserProjectMemberships(
       await conn
         .query(`UPDATE project_members SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
         .catch(() => {});
-      await conn
-        .query(`UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
-        .catch(() => {});
     } else {
       const nextLabel = getPosisiDisplayLabel(resolvedPosisi);
       await conn
@@ -54,12 +51,6 @@ async function syncUserProjectMemberships(
           nextLabel,
           targetUserId,
         ])
-        .catch(() => {});
-      await conn
-        .query(
-          `UPDATE proyek_anggota SET role_proyek = ? WHERE user_id = ? AND status IN ('active', 'accepted')`,
-          [nextLabel, targetUserId]
-        )
         .catch(() => {});
     }
   }
@@ -75,13 +66,6 @@ async function inspectUserRelations(connOrDb, targetUser) {
 
   const [[pmRow]] = await connOrDb
     .query('SELECT COUNT(*) AS cnt FROM project_members WHERE user_id = ?', [userId])
-    .catch(() => [[{ cnt: 0 }]]);
-
-  const [[paRow]] = await connOrDb
-    .query(
-      'SELECT COUNT(*) AS cnt FROM proyek_anggota WHERE user_id = ? OR LOWER(email) = LOWER(?)',
-      [userId, email]
-    )
     .catch(() => [[{ cnt: 0 }]]);
 
   const [[invRow]] = await connOrDb
@@ -108,7 +92,7 @@ async function inspectUserRelations(connOrDb, targetUser) {
     .query('SELECT COUNT(*) AS cnt FROM site_contents WHERE updated_by = ?', [userId])
     .catch(() => [[{ cnt: 0 }]]);
 
-  const projects = Number(proyekRow?.cnt || 0) + Number(pmRow?.cnt || 0) + Number(paRow?.cnt || 0);
+  const projects = Number(proyekRow?.cnt || 0) + Number(pmRow?.cnt || 0);
   const invitations = Number(invRow?.cnt || 0);
   const reports = Number(progRow?.cnt || 0) + Number(revRow?.cnt || 0);
   const activities = Number(logRow?.cnt || 0) + Number(cmsRow?.cnt || 0);
@@ -805,9 +789,6 @@ async function deleteUser(req, res) {
         .query(`UPDATE project_members SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
         .catch(() => {});
       await conn
-        .query(`UPDATE proyek_anggota SET status = 'inactive' WHERE user_id = ?`, [targetUserId])
-        .catch(() => {});
-      await conn
         .query(
           `UPDATE project_invitations
            SET status = 'Cancelled', cancelled_at = NOW()
@@ -1240,17 +1221,35 @@ async function updateWebsiteContent(req, res) {
 
 async function getActivityLogs(req, res) {
   try {
-    const limit = Math.min(Math.max(Number(req.query?.limit) || 100, 1), 500);
+    const rawLimit = Number(req.query?.limit);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.trunc(Math.min(Math.max(rawLimit, 1), 500))
+      : 100;
+    const rawPage = Number(req.query?.page);
+    const requestedPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+
+    const [[countRow]] = await db.query('SELECT COUNT(*) AS total FROM activity_logs');
+    const total = Number(countRow?.total || 0);
+    const totalPages = Math.max(Math.ceil(total / limit), 1);
+    const currentPage = Math.min(requestedPage, totalPages);
+    const offset = (currentPage - 1) * limit;
+
     const [rows] = await db.query(
       `SELECT al.*, u.nama AS actor_nama, u.email AS actor_email, p.nama_proyek
        FROM activity_logs al
        LEFT JOIN users u ON u.id = al.actor_user_id
        LEFT JOIN proyek p ON p.id = al.project_id
        ORDER BY al.created_at DESC, al.id DESC
-       LIMIT ?`,
-      [limit]
+       LIMIT ? OFFSET ?`,
+      [limit, offset]
     );
-    return res.json({ data: rows });
+    return res.json({
+      data: rows,
+      total,
+      currentPage,
+      totalPages,
+      limit,
+    });
   } catch (err) {
     console.error('SuperAdmin getActivityLogs error:', err);
     return res.status(500).json({ message: 'Gagal memuat log aktivitas sistem.' });

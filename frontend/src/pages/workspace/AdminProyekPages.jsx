@@ -734,18 +734,20 @@ export default function AdminProyekPages({ section = 'overview' }) {
                                                             <button
                                                                 type="button"
                                                                 onClick={() => startEdit(row)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
+                                                                title="Edit data material"
+                                                                aria-label={`Edit material ${row.nama_material || ''}`}
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 cursor-pointer transition"
                                                             >
-                                                                <Edit3 className="w-3 h-3 shrink-0" />
-                                                                <span>Edit</span>
+                                                                <Edit3 className="w-3.5 h-3.5 shrink-0" />
                                                             </button>
                                                             <button
                                                                 type="button"
                                                                 onClick={() => setPendingDeleteRow(row)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-[11px] font-medium whitespace-nowrap cursor-pointer transition"
+                                                                title="Hapus data material"
+                                                                aria-label={`Hapus material ${row.nama_material || ''}`}
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 cursor-pointer transition"
                                                             >
-                                                                <Trash2 className="w-3 h-3 shrink-0" />
-                                                                <span>Hapus</span>
+                                                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
                                                             </button>
                                                         </div>
                                                     </PermissionGuard>

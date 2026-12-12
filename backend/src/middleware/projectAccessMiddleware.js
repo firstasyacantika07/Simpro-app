@@ -128,20 +128,7 @@ function requireProjectAccess(optionsOrRoles = []) {
                 [Number(projectId), req.user.id]
             );
 
-            let membership = memberRows?.[0] || null;
-
-            if (!membership) {
-                const [legacyRows] = await db.query(
-                    `SELECT role_proyek AS role_code, status
-                     FROM proyek_anggota
-                     WHERE proyek_id = ?
-                       AND (user_id = ? OR LOWER(email) = LOWER(?))
-                       AND status IN ('active', 'accepted')
-                     LIMIT 1`,
-                    [Number(projectId), req.user.id, req.user.email || '']
-                );
-                membership = legacyRows?.[0] || null;
-            }
+            const membership = memberRows?.[0] || null;
 
             if (!membership) {
                 return res.status(403).json({

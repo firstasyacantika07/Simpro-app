@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import LandingPage from './pages/LandingPage';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import ResetPassword from './pages/ResetPassword';
 import SuperAdminPanel from './components/SuperAdminPanel';
 import GlobalPortalPage from './pages/GlobalPortalPage';
 import WaitingInvitationPage from './pages/WaitingInvitationPage';
@@ -15,6 +16,7 @@ import QsWorkspacePages from './pages/workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './pages/workspace/LogistikWorkspacePages';
 import StaffProyekPages from './pages/workspace/StaffProyekPages';
 import ToastProvider from './context/ToastProvider';
+import IdleSessionManager from './components/IdleSessionManager';
 import { useToast } from './context/toastContext';
 import LogoutConfirmProvider from './context/LogoutConfirmProvider';
 import ProfileModalProvider from './context/ProfileModalProvider';
@@ -211,12 +213,14 @@ function App() {
     <ToastProvider>
       <BrowserRouter>
         <ToastRouteCleaner />
+        <IdleSessionManager />
         <LogoutConfirmProvider>
           <ProfileModalProvider>
             <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/unauthorized" element={<AccessDeniedPage />} />
 
         {/* Dashboard Super Admin (role = super_admin, tanpa cek posisi) */}

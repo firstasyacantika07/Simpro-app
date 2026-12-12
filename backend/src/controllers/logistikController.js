@@ -1033,16 +1033,10 @@ function buildMosProjectFilter(req, proyekId, conditions, params, alias = 'm') {
         conditions.push(`${col} = ?`);
         params.push(proyekId);
     } else if (!isSuperAdminRole(req.user?.role)) {
-        conditions.push(`(
-            ${col} IN (
-                SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active'
-            ) OR ${col} IN (
-                SELECT proyek_id FROM proyek_anggota
-                WHERE (user_id = ? OR LOWER(email) = LOWER(?))
-                  AND status IN ('active', 'accepted')
-            )
-        )`);
-        params.push(req.user.id, req.user.id, String(req.user?.email || ''));
+        conditions.push(
+            `${col} IN (SELECT project_id FROM project_members WHERE user_id = ? AND status = 'active')`
+        );
+        params.push(req.user.id);
     }
 }
 
@@ -1384,18 +1378,11 @@ async function updateMosTransaction(req, res) {
             }
             if (!isSuperAdminRole(req.user?.role)) {
                 const [[memberCheck]] = await db.query(
-                    `SELECT 1 AS ok FROM (
-                        SELECT project_id AS pid FROM project_members WHERE user_id = ? AND status = 'active' AND project_id = ?
-                        UNION
-                        SELECT proyek_id AS pid FROM proyek_anggota WHERE (user_id = ? OR LOWER(email) = LOWER(?)) AND status IN ('active', 'accepted') AND proyek_id = ?
-                    ) AS m LIMIT 1`,
-                    [
-                        req.user.id,
-                        targetProyekId,
-                        req.user.id,
-                        String(req.user?.email || ''),
-                        targetProyekId,
-                    ]
+                    `SELECT 1 AS ok
+                     FROM project_members
+                     WHERE user_id = ? AND status = 'active' AND project_id = ?
+                     LIMIT 1`,
+                    [req.user.id, targetProyekId]
                 );
                 if (!memberCheck) {
                     return res.status(403).json({

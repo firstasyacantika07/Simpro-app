@@ -118,14 +118,8 @@ async function assertPmOwnsProject(user, projectId) {
          WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
         [Number(projectId), user.id]
     );
-    const [legacyRows] = await db.query(
-        `SELECT id, role_proyek AS role_code FROM proyek_anggota
-         WHERE proyek_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?))
-           AND status IN ('active', 'accepted') LIMIT 1`,
-        [Number(projectId), user.id, user.email || '']
-    );
 
-    const membership = pmRows?.[0] || legacyRows?.[0] || null;
+    const membership = pmRows?.[0] || null;
     if (!membership) {
         const err = new Error('Anda tidak terdaftar sebagai anggota aktif pada proyek ini.');
         err.status = 403;
@@ -279,13 +273,7 @@ async function checkInviteEmailStatus(projectId, rawEmail) {
              WHERE project_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
             [Number(projectId), existingUser.id]
         );
-        const [legacyMemberRows] = await db.query(
-            `SELECT id FROM proyek_anggota
-             WHERE proyek_id = ? AND (user_id = ? OR LOWER(email) = LOWER(?))
-               AND status IN ('active', 'accepted') LIMIT 1`,
-            [Number(projectId), existingUser.id, email]
-        );
-        alreadyMember = memberRows.length > 0 || legacyMemberRows.length > 0;
+        alreadyMember = memberRows.length > 0;
     }
 
     const [pendingRows] = await db.query(
@@ -649,20 +637,6 @@ async function acceptInvitationByUser({ user, invitationId, ipAddress }) {
                status = 'active'`,
             [inv.project_id, user.id, finalRole]
         );
-
-        try {
-            await conn.query(
-                `INSERT INTO proyek_anggota (proyek_id, user_id, email, role_proyek, status, invited_by)
-                 VALUES (?, ?, ?, ?, 'active', ?)
-                 ON DUPLICATE KEY UPDATE
-                   user_id = VALUES(user_id),
-                   role_proyek = VALUES(role_proyek),
-                   status = 'active'`,
-                [inv.project_id, user.id, inv.invited_email, finalRole, inv.invited_by]
-            );
-        } catch (_) {
-            // Abaikan bila tabel proyek_anggota tidak dipakai
-        }
 
         const posisiCode = normalizePosisi(finalRole) || 'staff_proyek';
         await conn.query(

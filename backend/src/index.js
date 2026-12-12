@@ -16,6 +16,7 @@ const superAdminRoleRoutes = require('./routes/superAdminRoleRoutes');
 const logistikRoutes = require('./routes/logistikRoutes');
 const invitationRoutes = require('./routes/invitationRoutes');
 const userRoutes = require('./routes/userRoutes');
+const publicRoutes = require('./routes/publicRoutes');
 
 
 const app = express();
@@ -45,6 +46,9 @@ app.use(
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cookieParser());
+
+// Endpoint publik non-sensitif (konten website landing page)
+app.use('/api/public', publicRoutes);
 
 // Endpoint autentikasi & verifikasi undangan registrasi
 app.use('/api/auth', authRoutes);
