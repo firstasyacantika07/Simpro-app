@@ -47,6 +47,11 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cookieParser());
 
+// Healthcheck publik (harus di atas middleware authenticateToken)
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', service: 'SIMPRO API' });
+});
+
 // Endpoint publik non-sensitif (konten website landing page)
 app.use('/api/public', publicRoutes);
 
@@ -70,10 +75,6 @@ app.use('/api/fitur', authenticateToken, fiturRoutes);
 app.use('/api', authenticateToken, mosRoutes);
 app.use('/api', authenticateToken, progressRoutes);
 app.use('/api/fitur', authenticateToken, logistikRoutes);
-
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', service: 'SIMPRO API' });
-});
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Endpoint tidak ditemukan.' });

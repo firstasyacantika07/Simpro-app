@@ -10,6 +10,7 @@ const {
   REFRESH_COOKIE_NAME,
   getJwtSecret,
   getRefreshCookieOptions,
+  getRefreshClearCookieOptions,
   hashToken,
 } = require('../config/auth');
 const {
@@ -520,7 +521,7 @@ async function refresh(req, res) {
       await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [
         tokenRecord.id,
       ]);
-      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshClearCookieOptions(req));
       return res.status(401).json({
         message: `Anda telah logout secara otomatis karena tidak ada aktivitas selama ${idleTimeoutMinutes} menit. Silakan login kembali.`,
         code: 'SESSION_IDLE_EXPIRED',
@@ -584,11 +585,11 @@ async function logout(req, res) {
       );
     }
 
-    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshClearCookieOptions(req));
     return res.json({ message: 'Logout berhasil.' });
   } catch (err) {
     console.error('Logout error:', err);
-    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, getRefreshClearCookieOptions(req));
     return res.status(500).json({ message: 'Terjadi kesalahan saat logout.' });
   }
 }
@@ -1216,7 +1217,7 @@ async function recordSessionActivity(req, res) {
 
     if (Number(record.idle_seconds || 0) >= idleTimeoutSeconds) {
       await db.query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = ?', [record.id]);
-      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshCookieOptions(req));
+      res.clearCookie(REFRESH_COOKIE_NAME, getRefreshClearCookieOptions(req));
       return res.status(401).json({
         message: `Anda telah logout secara otomatis karena tidak ada aktivitas selama ${idleTimeoutMinutes} menit. Silakan login kembali.`,
         code: 'SESSION_IDLE_EXPIRED',

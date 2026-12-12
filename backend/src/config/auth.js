@@ -55,6 +55,11 @@ function getRefreshCookieOptions(req) {
     };
 }
 
+function getRefreshClearCookieOptions(req) {
+    const { maxAge: _maxAge, ...clearOptions } = getRefreshCookieOptions(req);
+    return clearOptions;
+}
+
 module.exports = {
     ACCESS_TOKEN_EXPIRES_IN,
     REFRESH_TOKEN_EXPIRES_IN,
@@ -63,4 +68,5 @@ module.exports = {
     getJwtRefreshSecret,
     hashToken,
     getRefreshCookieOptions,
+    getRefreshClearCookieOptions,
 };
