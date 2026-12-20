@@ -46,6 +46,7 @@ import { useProjectWorkspace } from '../../context/ProjectWorkspaceContext';
 import PermissionGuard from '../../components/workspace/PermissionGuard';
 import BuildingProgressTableCard from '../../components/workspace/BuildingProgressTableCard';
 import UserAutocompleteInput from '../../components/UserAutocompleteInput';
+import ConfirmActionModal from '../../components/ConfirmActionModal';
 import { useToast } from '../../context/toastContext';
 import { formatDateId, getInvitationStatusMeta } from '../../utils/formatters';
 
@@ -104,6 +105,15 @@ export default function ProjectManagerPages({ section = 'overview' }) {
     const [selectedBuildingId, setSelectedBuildingId] = useState('ALL');
     const [mosSearch, setMosSearch] = useState('');
     const [lightboxImage, setLightboxImage] = useState(null);
+    const [confirmState, setConfirmState] = useState({
+        open: false,
+        title: '',
+        message: '',
+        confirmLabel: 'Ya, Lanjutkan',
+        tone: 'danger',
+        loading: false,
+        onConfirm: null,
+    });
 
     useEffect(() => {
         if (project) {
@@ -296,23 +306,35 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         }
     };
 
-    const handleDeleteBuilding = async (bangunanId, namaBangunan) => {
-        if (!confirm(`Hapus bangunan "${namaBangunan}" dari proyek ini?`)) return;
-        setFeedback({ type: '', text: '' });
-        try {
-            await apiClient.delete(`/api/proyek/${projectId}/bangunan/${bangunanId}`);
-            const okMsg = `Bangunan "${namaBangunan}" berhasil dihapus.`;
-            setFeedback({ type: 'success', text: okMsg });
-            showSuccess(okMsg);
-            await refreshWorkspace();
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal menghapus bangunan.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        }
+    const handleDeleteBuilding = (bangunanId, namaBangunan) => {
+        setConfirmState({
+            open: true,
+            title: 'Konfirmasi Hapus Bangunan',
+            message: `Hapus bangunan "${namaBangunan}" dari proyek ini? Tindakan ini tidak dapat dibatalkan.`,
+            confirmLabel: 'Ya, Hapus Bangunan',
+            tone: 'danger',
+            loading: false,
+            onConfirm: async () => {
+                setConfirmState((prev) => ({ ...prev, loading: true }));
+                setFeedback({ type: '', text: '' });
+                try {
+                    await apiClient.delete(`/api/proyek/${projectId}/bangunan/${bangunanId}`);
+                    const okMsg = `Bangunan "${namaBangunan}" berhasil dihapus.`;
+                    setFeedback({ type: 'success', text: okMsg });
+                    showSuccess(okMsg);
+                    await refreshWorkspace();
+                } catch (err) {
+                    const errMsg = err?.response?.data?.message || 'Gagal menghapus bangunan.';
+                    setFeedback({
+                        type: 'error',
+                        text: errMsg,
+                    });
+                    notifyApiError(err, errMsg);
+                } finally {
+                    setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
+                }
+            },
+        });
     };
 
     const handleCheckEmail = async (emailVal = inviteEmail) => {
@@ -400,50 +422,73 @@ export default function ProjectManagerPages({ section = 'overview' }) {
         }
     };
 
-    const handleCancelInvitation = async (invitationId, email) => {
-        if (!confirm(`Batalkan undangan untuk ${email}?`)) return;
-        setBusyInviteId(invitationId);
-        setFeedback({ type: '', text: '' });
-        try {
-            const res = await apiClient.post(
-                `/api/proyek/${projectId}/invitations/${invitationId}/cancel`
-            );
-            const okMsg = res.data?.message || `Undangan untuk ${email} dibatalkan.`;
-            setFeedback({
-                type: 'success',
-                text: okMsg,
-            });
-            showSuccess(okMsg);
-            await loadPmData();
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        } finally {
-            setBusyInviteId(null);
-        }
+    const handleCancelInvitation = (invitationId, email) => {
+        setConfirmState({
+            open: true,
+            title: 'Konfirmasi Batalkan Undangan',
+            message: `Batalkan undangan proyek untuk ${email}?`,
+            confirmLabel: 'Ya, Batalkan Undangan',
+            tone: 'warning',
+            loading: false,
+            onConfirm: async () => {
+                setConfirmState((prev) => ({ ...prev, loading: true }));
+                setBusyInviteId(invitationId);
+                setFeedback({ type: '', text: '' });
+                try {
+                    const res = await apiClient.post(
+                        `/api/proyek/${projectId}/invitations/${invitationId}/cancel`
+                    );
+                    const okMsg = res.data?.message || `Undangan untuk ${email} dibatalkan.`;
+                    setFeedback({
+                        type: 'success',
+                        text: okMsg,
+                    });
+                    showSuccess(okMsg);
+                    await loadPmData();
+                } catch (err) {
+                    const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
+                    setFeedback({
+                        type: 'error',
+                        text: errMsg,
+                    });
+                    notifyApiError(err, errMsg);
+                } finally {
+                    setBusyInviteId(null);
+                    setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
+                }
+            },
+        });
     };
 
-    const handleRemoveMember = async (memberId, nama) => {
-        if (!confirm(`Nonaktifkan keanggotaan ${nama} pada proyek ini?`)) return;
-        try {
-            await apiClient.delete(`/api/proyek/${projectId}/anggota/${memberId}`);
-            const okMsg = `Keanggotaan ${nama} dinonaktifkan.`;
-            setFeedback({ type: 'success', text: okMsg });
-            showSuccess(okMsg);
-            await loadPmData();
-            await refreshWorkspace();
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal menonaktifkan anggota.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        }
+    const handleRemoveMember = (memberId, nama) => {
+        setConfirmState({
+            open: true,
+            title: 'Konfirmasi Hapus Anggota Proyek',
+            message: `Nonaktifkan keanggotaan ${nama} pada proyek ini?`,
+            confirmLabel: 'Ya, Nonaktifkan',
+            tone: 'danger',
+            loading: false,
+            onConfirm: async () => {
+                setConfirmState((prev) => ({ ...prev, loading: true }));
+                try {
+                    await apiClient.delete(`/api/proyek/${projectId}/anggota/${memberId}`);
+                    const okMsg = `Keanggotaan ${nama} dinonaktifkan.`;
+                    setFeedback({ type: 'success', text: okMsg });
+                    showSuccess(okMsg);
+                    await loadPmData();
+                    await refreshWorkspace();
+                } catch (err) {
+                    const errMsg = err?.response?.data?.message || 'Gagal menonaktifkan anggota.';
+                    setFeedback({
+                        type: 'error',
+                        text: errMsg,
+                    });
+                    notifyApiError(err, errMsg);
+                } finally {
+                    setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
+                }
+            },
+        });
     };
 
     const handleExportMos = async (format) => {
@@ -1425,6 +1470,17 @@ export default function ProjectManagerPages({ section = 'overview' }) {
             <ReportImageLightbox
                 image={lightboxImage}
                 onClose={() => setLightboxImage(null)}
+            />
+
+            <ConfirmActionModal
+                open={confirmState.open}
+                title={confirmState.title}
+                message={confirmState.message}
+                confirmLabel={confirmState.confirmLabel}
+                tone={confirmState.tone}
+                loading={confirmState.loading}
+                onConfirm={() => confirmState.onConfirm?.()}
+                onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
             />
         </div>
     );

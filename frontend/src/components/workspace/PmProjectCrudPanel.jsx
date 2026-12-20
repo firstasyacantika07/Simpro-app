@@ -249,6 +249,10 @@ export default function PmProjectCrudPanel({
             showWarning('File banner harus berupa gambar (JPG, PNG, WebP).');
             return;
         }
+        if (file.size > 2 * 1024 * 1024) {
+            showWarning('Ukuran gambar banner maksimal 2 MB agar penyimpanan tetap cepat.');
+            return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
             setFormData((prev) => ({ ...prev, gambar: String(reader.result || '') }));

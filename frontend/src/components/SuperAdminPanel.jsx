@@ -38,6 +38,7 @@ import {
 } from 'recharts';
 import AppSidebar from './AppSidebar';
 import UserFormModal from './UserFormModal';
+import ConfirmActionModal from './ConfirmActionModal';
 import { useLogoutConfirmation } from '../context/logoutConfirmContext';
 import { useProfileModal } from '../context/profileModalContext';
 import { useToast } from '../context/toastContext';
@@ -185,6 +186,15 @@ export default function SuperAdminPanel({ currentUser }) {
 
     // CMS editing state
     const [contentDrafts, setContentDrafts] = useState({});
+    const [confirmState, setConfirmState] = useState({
+        open: false,
+        title: '',
+        message: '',
+        confirmLabel: 'Ya, Lanjutkan',
+        tone: 'danger',
+        loading: false,
+        onConfirm: null,
+    });
     const [savingContentKey, setSavingContentKey] = useState('');
     const skipInitialUsersDebounceRef = useRef(true);
 
@@ -496,31 +506,44 @@ export default function SuperAdminPanel({ currentUser }) {
         resetKey: mosProjectFilter,
     });
 
-    const handleCancelInvitationByAdmin = async (invitation) => {
-        if (!confirm(`Batalkan undangan untuk ${invitation.invited_email} pada proyek "${invitation.nama_proyek}"?`)) {
-            return;
-        }
-        setFeedback({ type: '', text: '' });
-        try {
-            const res = await apiClient.post(`/api/superadmin/invitations/${invitation.id}/review`, {
-                decision: 'cancel',
-                rejection_reason: 'Dibatalkan oleh SuperAdmin',
-            });
-            const okMsg = res.data?.message || 'Undangan berhasil dibatalkan.';
-            setFeedback({
-                type: 'success',
-                text: okMsg,
-            });
-            showSuccess(okMsg);
-            await loadData();
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        }
+    const handleCancelInvitationByAdmin = (invitation) => {
+        setConfirmState({
+            open: true,
+            title: 'Konfirmasi Batalkan Undangan',
+            message: `Batalkan undangan untuk ${invitation.invited_email} pada proyek "${invitation.nama_proyek}"?`,
+            confirmLabel: 'Ya, Batalkan Undangan',
+            tone: 'warning',
+            loading: false,
+            onConfirm: async () => {
+                setConfirmState((prev) => ({ ...prev, loading: true }));
+                setFeedback({ type: '', text: '' });
+                try {
+                    const res = await apiClient.post(
+                        `/api/superadmin/invitations/${invitation.id}/review`,
+                        {
+                            decision: 'cancel',
+                            rejection_reason: 'Dibatalkan oleh SuperAdmin',
+                        }
+                    );
+                    const okMsg = res.data?.message || 'Undangan berhasil dibatalkan.';
+                    setFeedback({
+                        type: 'success',
+                        text: okMsg,
+                    });
+                    showSuccess(okMsg);
+                    await loadData();
+                } catch (err) {
+                    const errMsg = err?.response?.data?.message || 'Gagal membatalkan undangan.';
+                    setFeedback({
+                        type: 'error',
+                        text: errMsg,
+                    });
+                    notifyApiError(err, errMsg);
+                } finally {
+                    setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
+                }
+            },
+        });
     };
 
     const handleUserRoleChange = async (userId, nextRole, nextPosisi, nextActive, projectId = null) => {
@@ -655,27 +678,39 @@ export default function SuperAdminPanel({ currentUser }) {
         }
     };
 
-    const handleDeleteRole = async (roleId, roleName) => {
-        if (!confirm(`Hapus role "${roleName}"?`)) return;
-        setFeedback({ type: '', text: '' });
-        try {
-            const res = await apiClient.delete(`/api/superadmin/roles/${roleId}`);
-            if (editingRoleId === roleId) cancelEditRole();
-            const okMsg = res.data?.message || `Role "${roleName}" berhasil dihapus.`;
-            setFeedback({
-                type: 'success',
-                text: okMsg,
-            });
-            showSuccess(okMsg);
-            await loadData();
-        } catch (err) {
-            const errMsg = err?.response?.data?.message || 'Gagal menghapus role.';
-            setFeedback({
-                type: 'error',
-                text: errMsg,
-            });
-            notifyApiError(err, errMsg);
-        }
+    const handleDeleteRole = (roleId, roleName) => {
+        setConfirmState({
+            open: true,
+            title: 'Konfirmasi Hapus Role',
+            message: `Hapus role "${roleName}" dari sistem SIMPRO? Tindakan ini tidak dapat dibatalkan.`,
+            confirmLabel: 'Ya, Hapus Role',
+            tone: 'danger',
+            loading: false,
+            onConfirm: async () => {
+                setConfirmState((prev) => ({ ...prev, loading: true }));
+                setFeedback({ type: '', text: '' });
+                try {
+                    const res = await apiClient.delete(`/api/superadmin/roles/${roleId}`);
+                    if (editingRoleId === roleId) cancelEditRole();
+                    const okMsg = res.data?.message || `Role "${roleName}" berhasil dihapus.`;
+                    setFeedback({
+                        type: 'success',
+                        text: okMsg,
+                    });
+                    showSuccess(okMsg);
+                    await loadData();
+                } catch (err) {
+                    const errMsg = err?.response?.data?.message || 'Gagal menghapus role.';
+                    setFeedback({
+                        type: 'error',
+                        text: errMsg,
+                    });
+                    notifyApiError(err, errMsg);
+                } finally {
+                    setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
+                }
+            },
+        });
     };
 
     const handleTogglePermission = (roleName, permKey) => {
@@ -1397,11 +1432,11 @@ export default function SuperAdminPanel({ currentUser }) {
                                                                     setAssignProjectId(projects[0]?.id ? String(projects[0].id) : '');
                                                                     setAssignRoleCode(normalizePosisiKey(u.posisi) || 'staff_proyek');
                                                                 }}
-                                                                className="ml-auto inline-flex items-center gap-1 px-2 h-6 rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px] font-medium cursor-pointer shrink-0"
+                                                                className="ml-auto inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 cursor-pointer shrink-0 transition-colors"
                                                                 title="Tetapkan proyek dan role pengguna"
+                                                                aria-label={`Tetapkan proyek untuk ${u.nama}`}
                                                             >
-                                                                <UserPlus className="w-3 h-3" />
-                                                                <span>Atur</span>
+                                                                <UserPlus className="w-3.5 h-3.5" />
                                                             </button>
                                                         </div>
                                                     </td>
@@ -1698,17 +1733,20 @@ export default function SuperAdminPanel({ currentUser }) {
                                                             <button
                                                                 type="button"
                                                                 onClick={() => handleSaveRole(r.id)}
-                                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer transition-colors"
+                                                                title="Simpan perubahan role"
+                                                                aria-label={`Simpan perubahan role ${r.role_name}`}
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-colors"
                                                             >
                                                                 <Save className="w-3.5 h-3.5" />
-                                                                <span>Simpan</span>
                                                             </button>
                                                             <button
                                                                 type="button"
                                                                 onClick={cancelEditRole}
-                                                                className="inline-flex items-center h-7 px-2.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
+                                                                title="Batalkan edit role"
+                                                                aria-label={`Batalkan edit role ${r.role_name}`}
+                                                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 cursor-pointer transition-colors"
                                                             >
-                                                                Batal
+                                                                <XCircle className="w-3.5 h-3.5" />
                                                             </button>
                                                         </div>
                                                     ) : (
@@ -2357,6 +2395,16 @@ export default function SuperAdminPanel({ currentUser }) {
                         </form>
                     </div>
                 )}
+                <ConfirmActionModal
+                    open={confirmState.open}
+                    title={confirmState.title}
+                    message={confirmState.message}
+                    confirmLabel={confirmState.confirmLabel}
+                    tone={confirmState.tone}
+                    loading={confirmState.loading}
+                    onConfirm={() => confirmState.onConfirm?.()}
+                    onCancel={() => setConfirmState((prev) => ({ ...prev, open: false }))}
+                />
             </div>
         </div>
     );

@@ -455,11 +455,19 @@ async function register(req, res) {
       ipAddress: getClientIp(req),
     });
 
-    return issueAuthSession(req, res, createdUserRow, 201, {
+    return res.status(201).json({
       message:
         linkedInvitations.length > 0
-          ? 'Registrasi berhasil. Terdapat undangan proyek yang menunggu konfirmasi Anda.'
-          : 'Registrasi akun berhasil. Silakan tunggu undangan proyek dari Project Manager.',
+          ? 'Registrasi berhasil. Silakan login menggunakan akun yang telah dibuat untuk meninjau undangan proyek Anda.'
+          : 'Registrasi berhasil. Silakan login menggunakan akun yang telah dibuat.',
+      user: {
+        id: createdUserRow.id,
+        nama: createdUserRow.nama,
+        email: createdUserRow.email,
+        role: createdUserRow.role,
+        posisi: createdUserRow.posisi,
+      },
+      pending_invitations_linked: linkedInvitations.length,
     });
   } catch (err) {
     if (err.status) {
@@ -862,12 +870,20 @@ async function updateProfile(req, res) {
 const PASSWORD_RESET_TTL_MINUTES = 15;
 
 function resolveAppBaseUrl() {
-  const raw =
-    process.env.APP_URL ||
-    String(process.env.CLIENT_URL || 'http://localhost:5173')
-      .split(',')[0]
-      .trim();
-  return String(raw || 'http://localhost:5173').replace(/\/+$/, '');
+  const fromAppUrl = String(process.env.APP_URL || '').trim();
+  const fromClientUrl = String(process.env.CLIENT_URL || '')
+    .split(',')
+    .map((s) => s.trim())
+    .find(Boolean);
+  const fromRailway = process.env.RAILWAY_PUBLIC_DOMAIN
+    ? `https://${String(process.env.RAILWAY_PUBLIC_DOMAIN).trim()}`
+    : '';
+  const fallback =
+    String(process.env.NODE_ENV || '').toLowerCase() === 'production'
+      ? ''
+      : 'http://localhost:5173';
+  const raw = fromAppUrl || fromClientUrl || fromRailway || fallback;
+  return String(raw || '').replace(/\/+$/, '');
 }
 
 function createResetMailTransporter() {

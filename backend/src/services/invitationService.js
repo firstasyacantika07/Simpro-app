@@ -201,7 +201,22 @@ async function sendDirectInvitationEmail({ invitedEmail, project, inviterName, f
         };
     }
 
-    const appUrl = String(process.env.APP_URL || 'http://localhost:5173').replace(/\/+$/, '');
+    const fromAppUrl = String(process.env.APP_URL || '').trim();
+    const fromClientUrl = String(process.env.CLIENT_URL || '')
+        .split(',')
+        .map((s) => s.trim())
+        .find(Boolean);
+    const fromRailway = process.env.RAILWAY_PUBLIC_DOMAIN
+        ? `https://${String(process.env.RAILWAY_PUBLIC_DOMAIN).trim()}`
+        : '';
+    const devFallback =
+        String(process.env.NODE_ENV || '').toLowerCase() === 'production'
+            ? ''
+            : 'http://localhost:5173';
+    const appUrl = String(fromAppUrl || fromClientUrl || fromRailway || devFallback).replace(
+        /\/+$/,
+        ''
+    );
     const registerUrl = `${appUrl}/register?token=${encodeURIComponent(token)}&email=${encodeURIComponent(invitedEmail)}`;
     const loginUrl = `${appUrl}/login?invite_token=${encodeURIComponent(token)}`;
 
