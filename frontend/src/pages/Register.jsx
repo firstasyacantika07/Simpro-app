@@ -15,7 +15,7 @@ import AuthLayout, {
     AUTH_INPUT_CLASS,
 } from '../components/AuthLayout';
 import { useToast } from '../context/toastContext';
-import apiClient, { setAuthSession } from '../api/axiosClient';
+import apiClient from '../api/axiosClient';
 import {
     hasMinPasswordLength,
     hasPasswordLetterAndNumber,
@@ -153,12 +153,10 @@ export default function Register() {
             };
 
             const res = await apiClient.post('/api/auth/register', payload);
-            const accessToken = res.data?.accessToken || res.data?.token;
-            const user = res.data?.user;
 
             const message =
                 res.data?.message ||
-                'Akun berhasil dibuat. Mengarahkan ke portal SIMPRO...';
+                'Registrasi berhasil. Silakan login menggunakan akun yang telah dibuat.';
 
             setSuccessMsg(message);
             showSuccess(message);
@@ -168,20 +166,22 @@ export default function Register() {
                 confirmPassword: '',
             }));
 
-            if (accessToken && user) {
-                setAuthSession({ accessToken, user });
-            }
-
             if (redirectTimerRef.current) {
                 clearTimeout(redirectTimerRef.current);
             }
 
+            const targetLogin = inviteToken
+                ? `/login?invite_token=${encodeURIComponent(inviteToken)}`
+                : '/login';
+
             redirectTimerRef.current = setTimeout(() => {
-                if (accessToken && user) {
-                    navigate('/waiting-invitation', { replace: true });
-                } else {
-                    navigate('/login', { replace: true });
-                }
+                navigate(targetLogin, {
+                    replace: true,
+                    state: {
+                        registeredEmail: trimmedEmail,
+                        registeredMessage: message,
+                    },
+                });
             }, 900);
         } catch (err) {
             if (err.response?.status === 404) {

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const proyekController = require('../controllers/proyekController');
+const progressRecapController = require('../controllers/progressRecapController');
 const { authenticateToken } = require('../middleware/authMiddleware');
 const { requireProjectAccess } = require('../middleware/projectAccessMiddleware');
 
@@ -27,6 +28,18 @@ router.get(
   authenticateToken,
   requireProjectAccess({ permissionKey: 'progress.view' }),
   proyekController.getProgressHarianByProject
+);
+router.get(
+  '/:id/progress-recap',
+  authenticateToken,
+  requireProjectAccess({ permissionKey: 'progress.view' }),
+  progressRecapController.getBuildingProgressRecap
+);
+router.get(
+  '/:id/progress-recap/pdf',
+  authenticateToken,
+  requireProjectAccess({ permissionKey: 'progress.view' }),
+  progressRecapController.exportBuildingProgressRecapPdf
 );
 router.get('/:id/anggota', authenticateToken, requireProjectAccess(), proyekController.getProjectMembers);
 

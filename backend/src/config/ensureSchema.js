@@ -18,6 +18,20 @@ async function ensureColumn(tableName, columnName, alterSql) {
   }
 }
 
+async function ensureIndex(tableName, indexName, alterSql) {
+  const [rows] = await db.query(
+    `SELECT COUNT(*) AS cnt
+     FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = ?
+       AND INDEX_NAME = ?`,
+    [tableName, indexName]
+  );
+  if (Number(rows?.[0]?.cnt || 0) === 0) {
+    await db.query(alterSql);
+  }
+}
+
 async function ensureSchema() {
   try {
     // 1. Pastikan users.role dan users.posisi siap untuk normalisasi dua atribut
@@ -390,6 +404,50 @@ async function ensureSchema() {
       'last_activity_at',
       'ALTER TABLE refresh_tokens ADD COLUMN last_activity_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP AFTER expires_at'
     ).catch(() => {});
+
+    // 14. Index performa berbasis pola query aktual (aman & idempotent)
+    await Promise.all([
+      ensureIndex(
+        'project_members',
+        'idx_pm_project_status',
+        'ALTER TABLE project_members ADD INDEX idx_pm_project_status (project_id, status)'
+      ).catch(() => {}),
+      ensureIndex(
+        'project_members',
+        'idx_pm_user_status',
+        'ALTER TABLE project_members ADD INDEX idx_pm_user_status (user_id, status)'
+      ).catch(() => {}),
+      ensureIndex(
+        'progress_harian',
+        'idx_ph_proyek_status_bangunan',
+        'ALTER TABLE progress_harian ADD INDEX idx_ph_proyek_status_bangunan (proyek_id, status, bangunan_id, tanggal_laporan)'
+      ).catch(() => {}),
+      ensureIndex(
+        'proyek',
+        'idx_proyek_active_created',
+        'ALTER TABLE proyek ADD INDEX idx_proyek_active_created (deleted_at, is_archived, created_at)'
+      ).catch(() => {}),
+      ensureIndex(
+        'proyek_bangunan',
+        'idx_pb_proyek',
+        'ALTER TABLE proyek_bangunan ADD INDEX idx_pb_proyek (proyek_id)'
+      ).catch(() => {}),
+      ensureIndex(
+        'project_invitations',
+        'idx_inv_email_status',
+        'ALTER TABLE project_invitations ADD INDEX idx_inv_email_status (invited_email, status)'
+      ).catch(() => {}),
+      ensureIndex(
+        'project_invitations',
+        'idx_inv_project_status',
+        'ALTER TABLE project_invitations ADD INDEX idx_inv_project_status (project_id, status)'
+      ).catch(() => {}),
+      ensureIndex(
+        'mos',
+        'idx_mos_proyek_tgl',
+        'ALTER TABLE mos ADD INDEX idx_mos_proyek_tgl (proyek_id, tanggal_masuk)'
+      ).catch(() => {}),
+    ]);
 
     console.log('[DB SCHEMA] Verifikasi skema SIMPRO (Role & Posisi) selesai.');
   } catch (err) {

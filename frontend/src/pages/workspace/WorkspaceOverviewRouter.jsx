@@ -68,22 +68,24 @@ export default function WorkspaceOverviewRouter({ section = 'overview' }) {
         return <ProjectManagerPages section={section} />;
     }
 
-    if (roleKey === 'logistik') {
+    if (roleKey === 'admin_proyek' || roleKey === 'logistik') {
         if (section === 'mos') {
-            return <LogistikWorkspacePages section="material-in" />;
+            return <LogistikWorkspacePages section="mos" />;
         }
         if (section === 'reports') {
-            return <LogistikWorkspacePages section="mos-recap" />;
+            return <LogistikWorkspacePages section="reports" />;
+        }
+        if (section === 'mos-history') {
+            return <LogistikWorkspacePages section="mos-history" />;
+        }
+        if (section === 'project-info') {
+            return <LogistikWorkspacePages section="project-info" />;
         }
         return <LogistikWorkspacePages section={section || 'overview'} />;
     }
 
     if (roleKey === 'qs') {
         return <QsWorkspacePages section={normalizeQsSection(section)} />;
-    }
-
-    if (roleKey === 'admin_proyek') {
-        return <AdminProyekPages section={section} />;
     }
 
     if (roleKey === 'staff_proyek') {

@@ -28,6 +28,25 @@ const ALLOWED_PROJECT_STATUSES = new Set([
     'Tertunda',
 ]);
 
+function parseNullableDate(raw) {
+    if (raw === null || raw === undefined) {
+        return { value: null, valid: true };
+    }
+    const str = String(raw).trim();
+    if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') {
+        return { value: null, valid: true };
+    }
+    const iso = str.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+        return { value: null, valid: false };
+    }
+    const dt = new Date(`${iso}T00:00:00Z`);
+    if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== iso) {
+        return { value: null, valid: false };
+    }
+    return { value: iso, valid: true };
+}
+
 async function getAllProjects(req, res) {
     const includeArchived =
         req.query?.include_archived === '1' || req.query?.include_archived === 'true';
@@ -48,26 +67,54 @@ async function getAllProjects(req, res) {
             : 'p.deleted_at IS NULL AND COALESCE(p.is_archived, 0) = 0';
 
         let rawRows = [];
+        const aggregateJoins = `
+            LEFT JOIN (
+                SELECT project_id, COUNT(*) AS total_anggota
+                FROM project_members
+                WHERE status = 'active'
+                GROUP BY project_id
+            ) agg_pm ON agg_pm.project_id = p.id
+            LEFT JOIN (
+                SELECT proyek_id, COUNT(*) AS total_bangunan
+                FROM proyek_bangunan
+                GROUP BY proyek_id
+            ) agg_pb ON agg_pb.proyek_id = p.id
+            LEFT JOIN (
+                SELECT proyek_id, COUNT(*) AS total_mos
+                FROM mos
+                GROUP BY proyek_id
+            ) agg_mos ON agg_mos.proyek_id = p.id
+            LEFT JOIN (
+                SELECT proyek_id, COUNT(*) AS total_progress
+                FROM progress_harian
+                GROUP BY proyek_id
+            ) agg_ph ON agg_ph.proyek_id = p.id
+            LEFT JOIN (
+                SELECT pm_mgr.project_id,
+                       SUBSTRING_INDEX(
+                           GROUP_CONCAT(COALESCE(u_mgr.nama, u_mgr.email) ORDER BY pm_mgr.id ASC SEPARATOR '||'),
+                           '||',
+                           1
+                       ) AS pm_nama
+                FROM project_members pm_mgr
+                INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
+                WHERE pm_mgr.status = 'active'
+                  AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
+                GROUP BY pm_mgr.project_id
+            ) agg_mgr ON agg_mgr.project_id = p.id
+        `;
+
         if (isSuperAdminRole(req.user?.role)) {
             const [rows] = await db.query(
                 `SELECT p.*,
-                        COALESCE(
-                            (SELECT COALESCE(u_mgr.nama, u_mgr.email)
-                             FROM project_members pm_mgr
-                             INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
-                             WHERE pm_mgr.project_id = p.id
-                               AND pm_mgr.status = 'active'
-                               AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
-                             ORDER BY pm_mgr.id ASC
-                             LIMIT 1),
-                            u_creator.nama
-                        ) AS pm_nama,
-                        (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id AND pm.status = 'active') AS total_anggota,
-                        (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan,
-                        (SELECT COUNT(*) FROM mos m WHERE m.proyek_id = p.id) AS total_mos,
-                        (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress
+                        COALESCE(agg_mgr.pm_nama, u_creator.nama) AS pm_nama,
+                        COALESCE(agg_pm.total_anggota, 0) AS total_anggota,
+                        COALESCE(agg_pb.total_bangunan, 0) AS total_bangunan,
+                        COALESCE(agg_mos.total_mos, 0) AS total_mos,
+                        COALESCE(agg_ph.total_progress, 0) AS total_progress
                  FROM proyek p
                  LEFT JOIN users u_creator ON u_creator.id = p.created_by
+                 ${aggregateJoins}
                  WHERE ${deletedFilter}
                  ORDER BY p.created_at DESC, p.id DESC`
             );
@@ -82,25 +129,16 @@ async function getAllProjects(req, res) {
                 `SELECT DISTINCT p.*,
                         pm.role_code AS role_di_proyek,
                         pm.status AS status_keanggotaan,
-                        COALESCE(
-                            (SELECT COALESCE(u_mgr.nama, u_mgr.email)
-                             FROM project_members pm_mgr
-                             INNER JOIN users u_mgr ON u_mgr.id = pm_mgr.user_id
-                             WHERE pm_mgr.project_id = p.id
-                               AND pm_mgr.status = 'active'
-                               AND (LOWER(pm_mgr.role_code) LIKE '%manager%' OR LOWER(pm_mgr.role_code) = 'pm')
-                             ORDER BY pm_mgr.id ASC
-                             LIMIT 1),
-                            u_creator.nama
-                        ) AS pm_nama,
-                        (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id AND pm2.status = 'active') AS total_anggota,
-                        (SELECT COUNT(*) FROM proyek_bangunan pb WHERE pb.proyek_id = p.id) AS total_bangunan,
-                        (SELECT COUNT(*) FROM mos m WHERE m.proyek_id = p.id) AS total_mos,
-                        (SELECT COUNT(*) FROM progress_harian ph WHERE ph.proyek_id = p.id) AS total_progress
+                        COALESCE(agg_mgr.pm_nama, u_creator.nama) AS pm_nama,
+                        COALESCE(agg_pm.total_anggota, 0) AS total_anggota,
+                        COALESCE(agg_pb.total_bangunan, 0) AS total_bangunan,
+                        COALESCE(agg_mos.total_mos, 0) AS total_mos,
+                        COALESCE(agg_ph.total_progress, 0) AS total_progress
                  FROM proyek p
                  LEFT JOIN users u_creator ON u_creator.id = p.created_by
                  INNER JOIN project_members pm
                    ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'active'
+                 ${aggregateJoins}
                  WHERE (${deletedFilter})
                  ORDER BY p.created_at DESC, p.id DESC`,
                 [req.user.id]
@@ -605,6 +643,23 @@ async function createProject(req, res) {
         canCreate = Boolean(perms['project.manage']);
     }
 
+    if (!canCreate && req.user?.id) {
+        try {
+            const [pmMemberships] = await db.query(
+                `SELECT id FROM project_members
+                 WHERE user_id = ? AND status = 'active'
+                   AND (LOWER(role_code) LIKE '%manager%' OR LOWER(role_code) = 'pm' OR LOWER(role_code) = 'project_manager')
+                 LIMIT 1`,
+                [req.user.id]
+            );
+            if (pmMemberships.length > 0) {
+                canCreate = true;
+            }
+        } catch {
+            // abaikan
+        }
+    }
+
     if (!canCreate) {
         return res.status(403).json({
             message: 'Hanya Project Manager / SuperAdmin yang berwenang menambahkan proyek.',
@@ -613,14 +668,20 @@ async function createProject(req, res) {
 
     const namaProyek = String(req.body?.nama_proyek || '').trim();
     const lokasi = String(req.body?.lokasi || '').trim();
-    const tanggalMulai =
-        req.body?.tanggal_mulai !== undefined && String(req.body.tanggal_mulai).trim() !== ''
-            ? String(req.body.tanggal_mulai).trim().slice(0, 10)
-            : null;
-    const targetSelesai =
-        req.body?.target_selesai !== undefined && String(req.body.target_selesai).trim() !== ''
-            ? String(req.body.target_selesai).trim().slice(0, 10)
-            : null;
+    const parsedStart = parseNullableDate(req.body?.tanggal_mulai);
+    const parsedEnd = parseNullableDate(req.body?.target_selesai);
+    if (!parsedStart.valid) {
+        return res.status(400).json({
+            message: 'Format tanggal mulai proyek tidak valid (gunakan YYYY-MM-DD).',
+        });
+    }
+    if (!parsedEnd.valid) {
+        return res.status(400).json({
+            message: 'Format target selesai proyek tidak valid (gunakan YYYY-MM-DD).',
+        });
+    }
+    const tanggalMulai = parsedStart.value;
+    const targetSelesai = parsedEnd.value;
     const rawStatus = String(req.body?.status || 'Perencanaan').trim();
     const status = ALLOWED_PROJECT_STATUSES.has(rawStatus) ? rawStatus : 'Perencanaan';
     const progVal = req.body?.persentase_progres ?? req.body?.progress;
@@ -636,7 +697,17 @@ async function createProject(req, res) {
         });
     }
 
+    if (gambar !== undefined && gambar !== null && String(gambar).length > 5 * 1024 * 1024) {
+        return res.status(400).json({
+            message: 'Ukuran gambar banner proyek terlalu besar (maksimal 5 MB).',
+        });
+    }
+
+    let conn;
     try {
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+
         const columns = ['nama_proyek', 'lokasi', 'status', 'created_by'];
         const placeholders = ['?', '?', '?', '?'];
         const values = [namaProyek, lokasi, status, req.user?.id || null];
@@ -662,20 +733,22 @@ async function createProject(req, res) {
             values.push(gambar);
         }
 
-        const [result] = await db.query(
+        const [result] = await conn.query(
             `INSERT INTO proyek (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`,
             values
         );
 
         const projectId = result.insertId;
         if (req.user?.id && !isSuperAdminRole(req.user?.role)) {
-            await db.query(
+            await conn.query(
                 `INSERT INTO project_members (project_id, user_id, role_code, status)
-         VALUES (?, ?, 'Project Manager', 'active')
-         ON DUPLICATE KEY UPDATE role_code = 'Project Manager', status = 'active'`,
+                 VALUES (?, ?, 'Project Manager', 'active')
+                 ON DUPLICATE KEY UPDATE role_code = 'Project Manager', status = 'active'`,
                 [projectId, req.user.id]
             );
         }
+
+        await conn.commit();
 
         await logActivity(db, {
             actorUserId: req.user?.id,
@@ -701,10 +774,17 @@ async function createProject(req, res) {
             message: 'Proyek berhasil ditambahkan.',
         });
     } catch (error) {
+        if (conn) {
+            await conn.rollback().catch(() => {});
+        }
+        console.error('[CREATE PROJECT ERROR]:', error.message);
         return res.status(500).json({
-            message: 'Gagal menambah proyek',
-            error: error.message,
+            message: 'Gagal menambah proyek. Pastikan data yang dimasukkan sudah valid.',
         });
+    } finally {
+        if (conn) {
+            conn.release();
+        }
     }
 }
 
@@ -761,22 +841,31 @@ async function updateProject(req, res) {
             values.push(cleanLokasi);
         }
 
-        const nextStart =
-            tanggal_mulai !== undefined
-                ? tanggal_mulai
-                    ? String(tanggal_mulai).trim().slice(0, 10)
-                    : null
-                : existing.tanggal_mulai
-                  ? new Date(existing.tanggal_mulai).toISOString().slice(0, 10)
-                  : null;
-        const nextEnd =
-            target_selesai !== undefined
-                ? target_selesai
-                    ? String(target_selesai).trim().slice(0, 10)
-                    : null
-                : existing.target_selesai
-                  ? new Date(existing.target_selesai).toISOString().slice(0, 10)
-                  : null;
+        let nextStart = existing.tanggal_mulai
+            ? new Date(existing.tanggal_mulai).toISOString().slice(0, 10)
+            : null;
+        if (tanggal_mulai !== undefined) {
+            const parsedStart = parseNullableDate(tanggal_mulai);
+            if (!parsedStart.valid) {
+                return res.status(400).json({
+                    message: 'Format tanggal mulai proyek tidak valid (gunakan YYYY-MM-DD).',
+                });
+            }
+            nextStart = parsedStart.value;
+        }
+
+        let nextEnd = existing.target_selesai
+            ? new Date(existing.target_selesai).toISOString().slice(0, 10)
+            : null;
+        if (target_selesai !== undefined) {
+            const parsedEnd = parseNullableDate(target_selesai);
+            if (!parsedEnd.valid) {
+                return res.status(400).json({
+                    message: 'Format target selesai proyek tidak valid (gunakan YYYY-MM-DD).',
+                });
+            }
+            nextEnd = parsedEnd.value;
+        }
 
         if (nextStart && nextEnd && nextStart > nextEnd) {
             return res.status(400).json({
@@ -1035,7 +1124,26 @@ async function getProjectWorkspaceContext(req, res) {
         }
 
         res.set('Cache-Control', 'no-store');
-        const buildings = await fetchSyncedBuildingsProgress(id);
+        const [buildings, members] = await Promise.all([
+            fetchSyncedBuildingsProgress(id),
+            db
+                .query(
+                    `SELECT pm.id,
+                            pm.user_id,
+                            COALESCE(u.nama, u.email) AS nama,
+                            u.email,
+                            pm.role_code,
+                            pm.created_at
+                     FROM project_members pm
+                     INNER JOIN users u ON u.id = pm.user_id
+                     WHERE pm.project_id = ?
+                       AND pm.status = 'active'
+                     ORDER BY pm.id ASC`,
+                    [id]
+                )
+                .then(([rows]) => rows)
+                .catch(() => []),
+        ]);
         if (buildings.length > 0) {
             const avgProj = Number(
                 Math.min(
@@ -1048,27 +1156,6 @@ async function getProjectWorkspaceContext(req, res) {
                 ).toFixed(2)
             );
             project.persentase_progres = avgProj;
-        }
-
-        let members = [];
-        try {
-            const [memberList] = await db.query(
-                `SELECT pm.id,
-                        pm.user_id,
-                        COALESCE(u.nama, u.email) AS nama,
-                        u.email,
-                        pm.role_code,
-                        pm.created_at
-                 FROM project_members pm
-                 INNER JOIN users u ON u.id = pm.user_id
-                 WHERE pm.project_id = ?
-                   AND pm.status = 'active'
-                 ORDER BY pm.id ASC`,
-                [id]
-            );
-            members = memberList;
-        } catch {
-            members = [];
         }
 
         return res.json({

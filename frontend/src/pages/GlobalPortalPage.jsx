@@ -36,6 +36,8 @@ export default function GlobalPortalPage({ currentUser }) {
     const [pendingInvitations, setPendingInvitations] = useState([]);
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [showCreateModal, setShowCreateModal] = useState(false);
@@ -55,16 +57,20 @@ export default function GlobalPortalPage({ currentUser }) {
         normalizeWorkspaceRole(userState?.posisi || userState?.role) === 'pm';
     const isPm = isSuperAdmin || isPurePm;
 
-    const loadPortalData = useCallback(async () => {
+    const loadPortalData = useCallback(async (signal) => {
         setLoading(true);
+        setLoadError('');
         try {
+            const reqCfg = signal ? { signal } : undefined;
             const [projRes, invRes, notifRes] = await Promise.all([
-                apiClient.get('/api/proyek').catch(() => ({ data: [] })),
-                apiClient.get('/api/invitations/mine').catch(() => ({ data: { data: [] } })),
+                apiClient.get('/api/proyek', reqCfg),
+                apiClient.get('/api/invitations/mine', reqCfg).catch(() => ({ data: { data: [] } })),
                 apiClient
-                    .get('/api/invitations/notifications')
+                    .get('/api/invitations/notifications', reqCfg)
                     .catch(() => ({ data: { data: [], unread_count: 0 } })),
             ]);
+
+            if (signal?.aborted) return;
 
             const nextProjects = Array.isArray(projRes.data) ? projRes.data : projRes.data?.data || [];
             const nextPending = invRes.data?.data || [];
@@ -73,21 +79,32 @@ export default function GlobalPortalPage({ currentUser }) {
             setProjects(nextProjects);
             setPendingInvitations(nextPending);
             setNotifications(nextNotifs);
+            setHasLoadedOnce(true);
 
             if (nextPending.length > 0 && !autoOpenedRef.current) {
                 autoOpenedRef.current = true;
                 setInviteModalOpen(true);
             }
         } catch (err) {
-            console.error('Gagal memuat data portal:', err);
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+            setLoadError(
+                err?.response?.data?.message ||
+                    'Gagal memuat daftar proyek Anda. Silakan muat ulang.'
+            );
+            setHasLoadedOnce(true);
         } finally {
-            setLoading(false);
+            if (!signal?.aborted) {
+                setLoading(false);
+            }
         }
     }, []);
 
     useEffect(() => {
-        loadPortalData();
-    }, [loadPortalData]);
+        const controller = new AbortController();
+        setHasLoadedOnce(false);
+        loadPortalData(controller.signal);
+        return () => controller.abort();
+    }, [loadPortalData, userState?.id]);
 
     const handleCreateProject = async (e) => {
         e.preventDefault();
@@ -169,9 +186,11 @@ export default function GlobalPortalPage({ currentUser }) {
                                     Selamat Datang, {userState?.nama || 'Pengguna'}
                                 </h1>
                                 <p className="text-xs text-slate-400">
-                                    {projects.length > 0
-                                        ? 'Pilih proyek untuk membuka Project Workspace sesuai peran Anda.'
-                                        : 'Pantau undangan proyek masuk atau tunggu undangan dari Project Manager.'}
+                                    {!hasLoadedOnce || loading
+                                        ? 'Memuat daftar proyek dan status akses Anda...'
+                                        : projects.length > 0 || isPurePm
+                                          ? 'Pilih proyek untuk membuka Project Workspace sesuai peran Anda.'
+                                          : 'Pantau undangan proyek masuk atau tunggu undangan dari Project Manager.'}
                                 </p>
                             </div>
                         </div>
@@ -279,10 +298,26 @@ export default function GlobalPortalPage({ currentUser }) {
                                 await loadPortalData();
                             }}
                         />
-                    ) : loading ? (
+                    ) : loading || !hasLoadedOnce ? (
                         <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
                             <Loader2 className="w-7 h-7 text-blue-500 animate-spin" />
                             <span>Memuat daftar proyek Anda...</span>
+                        </div>
+                    ) : loadError && projects.length === 0 ? (
+                        <div className="bg-[#0e1626] border border-rose-500/30 rounded-2xl p-8 text-center space-y-3">
+                            <h2 className="text-base font-bold text-white">
+                                Gagal Memuat Daftar Proyek
+                            </h2>
+                            <p className="text-xs text-slate-400 max-w-md mx-auto">
+                                {loadError}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => loadPortalData()}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                                <span>Muat Ulang</span>
+                            </button>
                         </div>
                     ) : projects.length === 0 ? (
                         <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-10 text-center space-y-4">

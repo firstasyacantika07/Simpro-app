@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import apiClient from '../api/axiosClient';
 
@@ -48,7 +48,7 @@ export function getWorkspaceNavGroups(roleKey, permissions = {}, roleCode = '') 
         ];
     }
 
-    if (roleKey === 'admin_proyek') {
+    if (roleKey === 'admin_proyek' || roleKey === 'logistik') {
         return [
             {
                 groupLabel: 'Proyek',
@@ -58,10 +58,11 @@ export function getWorkspaceNavGroups(roleKey, permissions = {}, roleCode = '') 
                 ],
             },
             {
-                groupLabel: 'Material & Laporan',
+                groupLabel: 'Material & MOS',
                 items: [
                     { id: 'mos', path: 'mos', label: 'MOS Management', icon: 'Package' },
                     { id: 'reports', path: 'reports', label: 'Material Report', icon: 'FileSpreadsheet' },
+                    { id: 'mos-history', path: 'mos-history', label: 'Riwayat & Rekap MOS', icon: 'History' },
                 ],
             },
         ];
@@ -75,26 +76,6 @@ export function getWorkspaceNavGroups(roleKey, permissions = {}, roleCode = '') 
                     overviewItem,
                     { id: 'progress-input', path: 'progress-input', label: 'Input Progress Harian', icon: 'ClipboardCheck' },
                     { id: 'progress-history', path: 'progress-history', label: 'Riwayat & Revisi', icon: 'History' },
-                ],
-            },
-            {
-                groupLabel: 'Referensi Proyek',
-                items: [
-                    { id: 'project-info', path: 'project-info', label: 'Informasi Proyek', icon: 'Building2' },
-                ],
-            },
-        ];
-    }
-
-    if (roleKey === 'logistik') {
-        return [
-            {
-                groupLabel: 'Logistik & Gudang',
-                items: [
-                    overviewItem,
-                    { id: 'material-in', path: 'material-in', label: 'Material Masuk (Multi-Item)', icon: 'Truck' },
-                    { id: 'materials', path: 'materials', label: 'Kelola Material', icon: 'Boxes' },
-                    { id: 'mos-history', path: 'mos-history', label: 'Riwayat & Rekap MOS', icon: 'Package' },
                 ],
             },
             {
@@ -174,32 +155,50 @@ export function ProjectWorkspaceProvider({ children, currentUser, overrideProjec
     const [workspace, setWorkspace] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const loadedProjectIdRef = useRef(null);
 
-    const fetchWorkspace = useCallback(async () => {
-        if (!projectId) {
-            setLoading(false);
-            return;
-        }
-        setLoading(true);
-        setError(null);
-        try {
-            const res = await apiClient.get(`/api/proyek/${projectId}/workspace`);
-            setWorkspace(res.data?.data || null);
-        } catch (err) {
-            setError({
-                status: err?.response?.status || 500,
-                message:
-                    err?.response?.data?.message ||
-                    'Anda tidak memiliki akses atau proyek tidak ditemukan.',
-            });
-            setWorkspace(null);
-        } finally {
-            setLoading(false);
-        }
-    }, [projectId]);
+    const fetchWorkspace = useCallback(
+        async (signal) => {
+            if (!projectId) {
+                setLoading(false);
+                return;
+            }
+            const isSameProject = String(loadedProjectIdRef.current) === String(projectId);
+            if (!isSameProject) {
+                setLoading(true);
+            }
+            setError(null);
+            try {
+                const res = await apiClient.get(
+                    `/api/proyek/${projectId}/workspace`,
+                    signal ? { signal } : undefined
+                );
+                if (signal?.aborted) return;
+                loadedProjectIdRef.current = projectId;
+                setWorkspace(res.data?.data || null);
+            } catch (err) {
+                if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+                setError({
+                    status: err?.response?.status || 500,
+                    message:
+                        err?.response?.data?.message ||
+                        'Anda tidak memiliki akses atau proyek tidak ditemukan.',
+                });
+                setWorkspace(null);
+                loadedProjectIdRef.current = null;
+            } finally {
+                if (!signal?.aborted) {
+                    setLoading(false);
+                }
+            }
+        },
+        [projectId]
+    );
 
     useEffect(() => {
-        fetchWorkspace();
+        const controller = new AbortController();
+        fetchWorkspace(controller.signal);
+        return () => controller.abort();
     }, [fetchWorkspace]);
 
     const value = useMemo(() => {

@@ -8,7 +8,6 @@ import ProjectHeader from '../components/workspace/ProjectHeader';
 import MobileNavigation from '../components/workspace/MobileNavigation';
 import InvitationModal from '../components/InvitationModal';
 import ProjectManagerPages from './workspace/ProjectManagerPages';
-import AdminProyekPages from './workspace/AdminProyekPages';
 import QsWorkspacePages from './workspace/QsWorkspacePages';
 import LogistikWorkspacePages from './workspace/LogistikWorkspacePages';
 import StaffProyekPages from './workspace/StaffProyekPages';
@@ -23,11 +22,10 @@ function renderPositionComponent(posisiKey) {
         case 'project_manager':
             return <ProjectManagerPages section="overview" />;
         case 'admin_proyek':
-            return <AdminProyekPages section="overview" />;
-        case 'qs':
-            return <QsWorkspacePages section="overview" />;
         case 'logistik':
             return <LogistikWorkspacePages section="overview" />;
+        case 'qs':
+            return <QsWorkspacePages section="overview" />;
         case 'staff_proyek':
         default:
             return <StaffProyekPages section="documentation" />;
@@ -46,6 +44,8 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
         () => userState?.active_project_id || userState?.memberships?.[0]?.project_id || null
     );
     const [loadingProjects, setLoadingProjects] = useState(true);
+    const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
     const [pendingInvitations, setPendingInvitations] = useState([]);
@@ -60,14 +60,20 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
         target_selesai: '',
     });
 
-    const loadData = useCallback(async () => {
+    const loadData = useCallback(async (signal) => {
         setLoadingProjects(true);
+        setLoadError('');
         try {
+            const reqCfg = signal ? { signal } : undefined;
             const [projRes, invRes, notifRes] = await Promise.all([
-                apiClient.get('/api/proyek').catch(() => ({ data: [] })),
-                apiClient.get('/api/invitations/mine').catch(() => ({ data: { data: [] } })),
-                apiClient.get('/api/invitations/notifications').catch(() => ({ data: { data: [] } })),
+                apiClient.get('/api/proyek', reqCfg),
+                apiClient.get('/api/invitations/mine', reqCfg).catch(() => ({ data: { data: [] } })),
+                apiClient
+                    .get('/api/invitations/notifications', reqCfg)
+                    .catch(() => ({ data: { data: [] } })),
             ]);
+
+            if (signal?.aborted) return;
 
             const list = Array.isArray(projRes.data) ? projRes.data : projRes.data?.data || [];
             setProjects(list);
@@ -82,14 +88,27 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
             } else {
                 setSelectedProjectId(null);
             }
+            setHasLoadedOnce(true);
+        } catch (err) {
+            if (signal?.aborted || err?.code === 'ERR_CANCELED') return;
+            setLoadError(
+                err?.response?.data?.message ||
+                    'Gagal memuat daftar proyek Anda. Periksa koneksi lalu coba lagi.'
+            );
+            setHasLoadedOnce(true);
         } finally {
-            setLoadingProjects(false);
+            if (!signal?.aborted) {
+                setLoadingProjects(false);
+            }
         }
     }, []);
 
     useEffect(() => {
-        loadData();
-    }, [loadData]);
+        const controller = new AbortController();
+        setHasLoadedOnce(false);
+        loadData(controller.signal);
+        return () => controller.abort();
+    }, [loadData, userState?.id]);
 
     const handleLogout = () => {
         requestLogout();
@@ -122,11 +141,29 @@ export default function PositionDashboardPage({ currentUser, expectedPosisi }) {
     const badgeCount = Math.max(pendingInvitations.length, unreadCount);
     const posisiLabel = POSISI_LABELS[expectedPosisi] || expectedPosisi;
 
-    if (loadingProjects && !selectedProjectId) {
+    if (!hasLoadedOnce || (loadingProjects && projects.length === 0)) {
         return (
             <div className="min-h-screen bg-[#070c16] text-slate-200 flex flex-col items-center justify-center gap-3">
                 <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
                 <p className="text-xs text-slate-400">Memuat Dashboard {posisiLabel}...</p>
+            </div>
+        );
+    }
+
+    if (loadError && projects.length === 0) {
+        return (
+            <div className="min-h-screen bg-[#070c16] text-slate-200 flex flex-col items-center justify-center gap-4 p-6 text-center">
+                <div className="bg-[#0e1626] border border-rose-500/30 rounded-2xl p-6 max-w-md w-full space-y-3">
+                    <h2 className="text-base font-bold text-white">Gagal Memuat Daftar Proyek</h2>
+                    <p className="text-xs text-slate-400">{loadError}</p>
+                    <button
+                        type="button"
+                        onClick={() => loadData()}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer"
+                    >
+                        Muat Ulang
+                    </button>
+                </div>
             </div>
         );
     }

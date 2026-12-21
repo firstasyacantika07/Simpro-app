@@ -1,20 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import LandingPage from './pages/LandingPage';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import ResetPassword from './pages/ResetPassword';
-import SuperAdminPanel from './components/SuperAdminPanel';
-import GlobalPortalPage from './pages/GlobalPortalPage';
-import WaitingInvitationPage from './pages/WaitingInvitationPage';
-import PositionDashboardPage from './pages/PositionDashboardPage';
-import AccessDeniedPage from './components/AccessDeniedPage';
-import ProjectWorkspaceLayout from './components/workspace/ProjectWorkspaceLayout';
-import ProjectManagerPages from './pages/workspace/ProjectManagerPages';
-import WorkspaceOverviewRouter from './pages/workspace/WorkspaceOverviewRouter';
-import QsWorkspacePages from './pages/workspace/QsWorkspacePages';
-import LogistikWorkspacePages from './pages/workspace/LogistikWorkspacePages';
-import StaffProyekPages from './pages/workspace/StaffProyekPages';
 import ToastProvider from './context/ToastProvider';
 import IdleSessionManager from './components/IdleSessionManager';
 import { useToast } from './context/toastContext';
@@ -34,6 +19,56 @@ import {
   resolvePostLoginPath,
 } from './utils/roleRouting';
 
+const LandingPage = lazy(() => import('./pages/LandingPage'));
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+const SuperAdminPanel = lazy(() => import('./components/SuperAdminPanel'));
+const GlobalPortalPage = lazy(() => import('./pages/GlobalPortalPage'));
+const WaitingInvitationPage = lazy(() => import('./pages/WaitingInvitationPage'));
+const PositionDashboardPage = lazy(() => import('./pages/PositionDashboardPage'));
+const AccessDeniedPage = lazy(() => import('./components/AccessDeniedPage'));
+const ProjectWorkspaceLayout = lazy(() => import('./components/workspace/ProjectWorkspaceLayout'));
+const ProjectManagerPages = lazy(() => import('./pages/workspace/ProjectManagerPages'));
+const WorkspaceOverviewRouter = lazy(() => import('./pages/workspace/WorkspaceOverviewRouter'));
+const QsWorkspacePages = lazy(() => import('./pages/workspace/QsWorkspacePages'));
+const LogistikWorkspacePages = lazy(() => import('./pages/workspace/LogistikWorkspacePages'));
+const StaffProyekPages = lazy(() => import('./pages/workspace/StaffProyekPages'));
+
+const AUTH_VERIFY_TTL_MS = 30 * 1000;
+let verifiedAuthCache = {
+  token: null,
+  user: null,
+  verifiedAt: 0,
+};
+
+function getFreshCachedUser() {
+  const token = getAccessToken();
+  if (!token) {
+    verifiedAuthCache = { token: null, user: null, verifiedAt: 0 };
+    return null;
+  }
+  if (
+    verifiedAuthCache.token === token &&
+    verifiedAuthCache.user &&
+    Date.now() - verifiedAuthCache.verifiedAt < AUTH_VERIFY_TTL_MS
+  ) {
+    return verifiedAuthCache.user;
+  }
+  return null;
+}
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-screen bg-[#070c16] text-slate-300 flex items-center justify-center p-6">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-8 h-8 rounded-full border-2 border-blue-500/30 border-t-blue-500 animate-spin" />
+        <span className="text-xs text-slate-400">Memuat halaman SIMPRO...</span>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Guard Autentikasi & Otorisasi Berbasis Verifikasi Backend:
  * - Tidak hanya mengandalkan localStorage: memverifikasi sesi melalui /api/auth/me atau /api/auth/refresh
@@ -50,37 +85,68 @@ function AuthAndRoleGuard({
   requirePosisi = false,
   renderWithUser = null,
 }) {
-  const location = useLocation();
-  const [authState, setAuthState] = useState({
-    status: 'checking',
-    user: null,
+  const [authState, setAuthState] = useState(() => {
+    const freshUser = getFreshCachedUser();
+    if (freshUser) {
+      return { status: 'authenticated', user: freshUser };
+    }
+    const token = getAccessToken();
+    const stored = getStoredUser();
+    if (token && stored) {
+      return { status: 'authenticated', user: stored };
+    }
+    return { status: 'checking', user: null };
   });
 
   useEffect(() => {
     let active = true;
 
-    async function verifySessionFromBackend() {
+    async function verifySessionFromBackend({ force = false } = {}) {
       const existingToken = getAccessToken();
 
+      if (!force && existingToken) {
+        const freshUser = getFreshCachedUser();
+        if (freshUser) {
+          if (active) {
+            setAuthState((prev) =>
+              prev.status === 'authenticated' && prev.user === freshUser
+                ? prev
+                : { status: 'authenticated', user: freshUser }
+            );
+          }
+          return;
+        }
+      }
+
       try {
-        if (!existingToken) {
+        let activeToken = existingToken;
+        if (!activeToken) {
           const refreshed = await refreshAccessToken();
           if (!active) return;
           if (!refreshed?.accessToken) {
+            verifiedAuthCache = { token: null, user: null, verifiedAt: 0 };
             clearAuthSession();
             setAuthState({ status: 'unauthenticated', user: null });
             return;
           }
+          activeToken = refreshed.accessToken;
         }
 
         const meRes = await apiClient.get('/api/auth/me');
         if (!active) return;
         const verifiedUser = meRes.data?.user;
         if (!verifiedUser) {
+          verifiedAuthCache = { token: null, user: null, verifiedAt: 0 };
           clearAuthSession();
           setAuthState({ status: 'unauthenticated', user: null });
           return;
         }
+
+        verifiedAuthCache = {
+          token: getAccessToken() || activeToken,
+          user: verifiedUser,
+          verifiedAt: Date.now(),
+        };
 
         if (typeof window !== 'undefined') {
           const prevStr = localStorage.getItem('user');
@@ -92,7 +158,7 @@ function AuthAndRoleGuard({
         setAuthState({ status: 'authenticated', user: verifiedUser });
       } catch {
         if (!active) return;
-        // Jika gagal autentikasi (401/refresh invalid), bersihkan sesi dan arahkan ke login
+        verifiedAuthCache = { token: null, user: null, verifiedAt: 0 };
         clearAuthSession();
         setAuthState({ status: 'unauthenticated', user: null });
       }
@@ -101,11 +167,18 @@ function AuthAndRoleGuard({
     verifySessionFromBackend();
 
     const handleFocus = () => {
-      verifySessionFromBackend();
+      if (Date.now() - verifiedAuthCache.verifiedAt >= AUTH_VERIFY_TTL_MS) {
+        verifySessionFromBackend({ force: true });
+      }
     };
     const handleUserUpdatedEvent = (event) => {
       const nextUser = event?.detail;
       if (nextUser && active) {
+        verifiedAuthCache = {
+          token: getAccessToken(),
+          user: nextUser,
+          verifiedAt: Date.now(),
+        };
         setAuthState((prev) =>
           prev.status === 'authenticated' ? { status: 'authenticated', user: nextUser } : prev
         );
@@ -119,9 +192,14 @@ function AuthAndRoleGuard({
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('simpro:user-updated', handleUserUpdatedEvent);
     };
-  }, [location.pathname]);
+  }, []);
 
   const handleUserUpdated = useCallback((updatedUser) => {
+    verifiedAuthCache = {
+      token: getAccessToken(),
+      user: updatedUser,
+      verifiedAt: Date.now(),
+    };
     setAuthSession({ user: updatedUser });
     setAuthState({ status: 'authenticated', user: updatedUser });
   }, []);
@@ -216,6 +294,7 @@ function App() {
         <IdleSessionManager />
         <LogoutConfirmProvider>
           <ProfileModalProvider>
+            <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<Login />} />
@@ -363,10 +442,10 @@ function App() {
           <Route path="progress-input" element={<QsWorkspacePages section="input" />} />
           <Route path="progress-history" element={<QsWorkspacePages section="history" />} />
 
-          {/* Rute Logistik */}
+          {/* Rute Logistik & Admin Proyek (MOS) */}
           <Route path="material-in" element={<LogistikWorkspacePages section="material-in" />} />
           <Route path="materials" element={<LogistikWorkspacePages section="materials" />} />
-          <Route path="mos-history" element={<LogistikWorkspacePages section="mos-history" />} />
+          <Route path="mos-history" element={<WorkspaceOverviewRouter section="mos-history" />} />
 
           {/* Rute Staff Proyek */}
           <Route path="documentation" element={<StaffProyekPages section="documentation" />} />
@@ -376,6 +455,7 @@ function App() {
 
         <Route path="*" element={<Navigate to="/login" replace />} />
             </Routes>
+            </Suspense>
           </ProfileModalProvider>
         </LogoutConfirmProvider>
       </BrowserRouter>

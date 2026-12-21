@@ -22,6 +22,8 @@ import {
     Eye,
     BarChart3,
     AlertTriangle,
+    Download,
+    FileSpreadsheet,
 } from 'lucide-react';
 import {
     ResponsiveContainer,
@@ -85,9 +87,12 @@ function formatMosQty(value) {
 
 function normalizeSectionKey(rawSection = 'overview') {
     const key = String(rawSection || 'overview').trim().toLowerCase();
-    if (key === 'mos' || key === 'material-in' || key === 'incoming') return 'material-in';
+    if (key === 'mos') return 'mos';
+    if (key === 'material-in' || key === 'incoming') return 'material-in';
     if (key === 'mos-history' || key === 'history') return 'mos-history';
-    if (key === 'mos-recap' || key === 'recap') return 'mos-recap';
+    if (key === 'reports' || key === 'material-report' || key === 'mos-recap' || key === 'recap') {
+        return 'reports';
+    }
     if (key === 'materials' || key === 'material-crud' || key === 'kelola-material') {
         return 'materials';
     }
@@ -119,6 +124,18 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
     const { projectId, project, buildings, members, activitySummary } = useProjectWorkspace();
 
     const activeSection = normalizeSectionKey(section);
+    const [mosSubTab, setMosSubTab] = useState(() =>
+        activeSection === 'materials' ? 'materials' : 'material-in'
+    );
+
+    const isMosManagementView =
+        activeSection === 'mos' || activeSection === 'material-in' || activeSection === 'materials';
+    const effectiveMosTab =
+        activeSection === 'materials'
+            ? 'materials'
+            : activeSection === 'material-in'
+              ? 'material-in'
+              : mosSubTab;
 
     const [assignedProjects, setAssignedProjects] = useState([]);
     const [mosRows, setMosRows] = useState([]);
@@ -126,6 +143,9 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
     const [loading, setLoading] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [exportingFormat, setExportingFormat] = useState('');
+    const [reportSearch, setReportSearch] = useState('');
+    const [reportSortBy, setReportSortBy] = useState('newest');
     const [feedback, setFeedback] = useState({ type: '', text: '' });
     const { showSuccess, showWarning, showInfo, notifyApiError } = useToast();
 
@@ -216,8 +236,10 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
         return () => clearTimeout(timer);
     }, [kmSearchInput]);
 
+    const isKelolaMaterialsActive = isMosManagementView && effectiveMosTab === 'materials';
+
     const loadKelolaMaterialData = useCallback(async (signal) => {
-        if (activeSection !== 'materials') return;
+        if (!isKelolaMaterialsActive) return;
         setKmLoading(true);
         try {
             const baseParams = new URLSearchParams();
@@ -271,7 +293,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 setKmLoading(false);
             }
         }
-    }, [activeSection, kmViewMode, kmProjectFilter, kmSearch, kmPage, kmLimit, notifyApiError]);
+    }, [isKelolaMaterialsActive, kmViewMode, kmProjectFilter, kmSearch, kmPage, kmLimit, notifyApiError]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -729,10 +751,10 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             });
 
         const byMaterialTypeChart = mosRecap.slice(0, 10).map((m) => ({
-            material: m.nama_material,
+            material: `${m.nama_material} (${m.satuan || 'Unit'})`,
             masuk: Number(m.total_masuk.toFixed(2)),
+            terpakai: Number((m.has_usage_data ? m.total_terpakai : 0).toFixed(2)),
             sisa: Number(m.sisa.toFixed(2)),
-            ...(m.has_usage_data ? { terpakai: Number(m.total_terpakai.toFixed(2)) } : {}),
         }));
 
         const recentActivities = [...enrichedMos]
@@ -740,17 +762,78 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             .slice(0, 6);
 
         return {
+            totalItems: enrichedMos.length,
             totalKedatangan: enrichedMos.length,
             totalJenisMaterial: mosRecap.length,
             totalMasuk: Number(totalMasuk.toFixed(2)),
             hasAnyUsage,
-            totalTerpakai: totalTerpakai !== null ? Number(totalTerpakai.toFixed(2)) : null,
+            totalTerpakai: totalTerpakai !== null ? Number(totalTerpakai.toFixed(2)) : 0,
             totalSisa: Number(totalSisa.toFixed(2)),
             periodChart: Array.from(periodMap.values()),
             byMaterialTypeChart,
             recentActivities,
         };
     }, [enrichedMos, mosRecap]);
+
+    const filteredReportRows = useMemo(() => {
+        const q = reportSearch.trim().toLowerCase();
+        const base = q
+            ? enrichedMos.filter(
+                  (r) =>
+                      String(r.nama_material || '').toLowerCase().includes(q) ||
+                      String(r.kode_material || '').toLowerCase().includes(q) ||
+                      String(r.satuan || '').toLowerCase().includes(q) ||
+                      String(r.nama_supplier || '').toLowerCase().includes(q)
+              )
+            : enrichedMos;
+
+        return [...base].sort((a, b) => {
+            if (reportSortBy === 'name_asc') {
+                return String(a.nama_material || '').localeCompare(String(b.nama_material || ''), 'id');
+            }
+            if (reportSortBy === 'sisa_desc') {
+                return Number(b.sisa_num || 0) - Number(a.sisa_num || 0);
+            }
+            if (reportSortBy === 'masuk_desc') {
+                return Number(b.masuk_num || 0) - Number(a.masuk_num || 0);
+            }
+            return Number(b.id || 0) - Number(a.id || 0);
+        });
+    }, [enrichedMos, reportSearch, reportSortBy]);
+
+    const reportMosPagination = useTablePagination(filteredReportRows, {
+        resetKey: `${projectId}-${reportSearch}-${reportSortBy}`,
+    });
+
+    const handleExportReport = async (format) => {
+        if (!projectId) return;
+        setExportingFormat(format);
+        try {
+            const endpoint =
+                format === 'pdf' ? '/api/fitur/mos/export/pdf' : '/api/fitur/mos/export/excel';
+            const res = await apiClient.get(`${endpoint}?proyek_id=${encodeURIComponent(projectId)}`, {
+                responseType: 'blob',
+            });
+            const ext = format === 'pdf' ? 'pdf' : 'xlsx';
+            const mime =
+                format === 'pdf'
+                    ? 'application/pdf'
+                    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+            const url = window.URL.createObjectURL(new Blob([res.data], { type: mime }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `MOS_${(project?.nama_proyek || `Proyek_${projectId}`).replace(/\s+/g, '_')}.${ext}`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+            showSuccess(`Laporan MOS (${ext.toUpperCase()}) berhasil diunduh.`);
+        } catch (err) {
+            notifyApiError(err, `Gagal mengunduh laporan MOS (${format.toUpperCase()}).`);
+        } finally {
+            setExportingFormat('');
+        }
+    };
 
     // 4. Filter riwayat MOS
     const filteredHistory = useMemo(() => {
@@ -1024,49 +1107,20 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
 
     return (
         <div className="space-y-6">
-            {/* 1. DASHBOARD OVERVIEW */}
+            {/* 1. DASHBOARD OVERVIEW — Diselaraskan dengan Dashboard Overview Admin */}
             {activeSection === 'overview' && (
                 <div className="space-y-6">
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                            <Building2 className="w-5 h-5 text-cyan-400" />
-                            <div>
-                                <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                                    Proyek yang Ditugaskan
-                                </div>
-                                <div className="text-sm font-bold text-white">
-                                    {project?.nama_proyek || `Proyek #${projectId}`}
-                                </div>
-                                {project?.lokasi && (
-                                    <div className="text-xs text-slate-400 flex items-center gap-1 mt-0.5">
-                                        <MapPin className="w-3 h-3 text-slate-500" />
-                                        <span>{project.lokasi}</span>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => loadLogistikData()}
-                            disabled={loading}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs text-slate-200 cursor-pointer"
-                        >
-                            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                            <span>Refresh</span>
-                        </button>
-                    </div>
-
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                         <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
                             <div className="flex items-center justify-between text-xs text-slate-400">
-                                <span>Total Jenis Material</span>
-                                <Boxes className="w-4 h-4 text-cyan-400" />
+                                <span>Total Transaksi MOS</span>
+                                <Package className="w-4 h-4 text-blue-400" />
                             </div>
                             <div className="text-2xl font-bold text-white mt-1 tabular-nums">
-                                {summary.totalJenisMaterial}
+                                {summary.totalItems}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1">
-                                Jenis material tercatat di MOS
+                                Pada proyek {project?.nama_proyek || `#${projectId}`}
                             </div>
                         </div>
 
@@ -1079,192 +1133,102 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                                 {summary.totalMasuk}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1">
-                                Akumulasi kedatangan material
+                                Akumulasi kuantitas masuk
                             </div>
                         </div>
 
                         <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
                             <div className="flex items-center justify-between text-xs text-slate-400">
-                                <span>Ringkasan MOS (Terpakai)</span>
+                                <span>Total Terpakai</span>
                                 <Package className="w-4 h-4 text-amber-400" />
                             </div>
                             <div className="text-2xl font-bold text-amber-300 mt-1 tabular-nums">
-                                {summary.hasAnyUsage ? summary.totalTerpakai : '-'}
+                                {summary.totalTerpakai}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1">
-                                {summary.hasAnyUsage
-                                    ? 'Tercatat pada database'
-                                    : 'Belum ada transaksi pemakaian'}
+                                Realisasi pemakaian lapangan
                             </div>
                         </div>
 
                         <div className="bg-[#0e1626] border border-slate-800 rounded-xl p-4">
                             <div className="flex items-center justify-between text-xs text-slate-400">
-                                <span>Ringkasan MOS (Sisa)</span>
-                                <Layers className="w-4 h-4 text-emerald-400" />
+                                <span>Sisa Stok On-Site</span>
+                                <Package className="w-4 h-4 text-emerald-400" />
                             </div>
                             <div className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
                                 {summary.totalSisa}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1">
-                                Stok tersisa dari data valid
+                                Stok tersedia di lokasi
                             </div>
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-                        <div className="xl:col-span-7 bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
-                            <h2 className="text-sm font-bold text-white mb-1">
-                                Grafik Material Masuk
-                            </h2>
-                            <p className="text-xs text-slate-400 mb-4">
-                                Kuantitas kedatangan material berdasarkan tanggal.
-                            </p>
-                            {summary.periodChart.length === 0 ? (
-                                <div className="h-64 flex items-center justify-center text-xs text-slate-500">
-                                    Belum ada data material masuk untuk ditampilkan.
-                                </div>
-                            ) : (
-                                <div className="h-64 w-full">
-                                    <ResponsiveContainer width="100%" height="100%">
-                                        <AreaChart data={summary.periodChart}>
-                                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                                            <XAxis dataKey="tanggal" stroke="#94a3b8" fontSize={11} />
-                                            <YAxis stroke="#94a3b8" fontSize={11} />
-                                            <Tooltip
-                                                contentStyle={{
-                                                    backgroundColor: '#0b1220',
-                                                    borderColor: '#334155',
-                                                    borderRadius: '12px',
-                                                    fontSize: '12px',
-                                                }}
-                                            />
-                                            <Legend wrapperStyle={{ fontSize: '11px' }} />
-                                            <Area
-                                                type="monotone"
-                                                dataKey="masuk"
-                                                name="Material Masuk"
-                                                stroke="#38bdf8"
-                                                fill="#38bdf8"
-                                                fillOpacity={0.25}
-                                            />
-                                        </AreaChart>
-                                    </ResponsiveContainer>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="xl:col-span-5 bg-[#0e1626] border border-slate-800 rounded-2xl p-5 space-y-3">
-                            <div className="flex items-center gap-2">
-                                <Activity className="w-4 h-4 text-cyan-400" />
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5">
+                        <div className="flex items-center justify-between mb-4">
+                            <div>
                                 <h2 className="text-sm font-bold text-white">
-                                    Aktivitas Logistik Terbaru
+                                    MOS Analytics — Masuk vs Terpakai vs Sisa per Material
                                 </h2>
+                                <p className="text-xs text-slate-400">
+                                    Visualisasi rekonsiliasi kuantitas material utama pada proyek.
+                                </p>
                             </div>
-                            <div className="space-y-2.5 max-h-64 overflow-y-auto">
-                                {summary.recentActivities.map((act) => (
-                                    <div
-                                        key={act.id}
-                                        className="bg-[#131c2e] border border-slate-800 rounded-xl p-3 text-xs space-y-1"
-                                    >
-                                        <div className="flex items-center justify-between">
-                                            <span className="font-semibold text-white">
-                                                {act.nama_material}
-                                            </span>
-                                            <span className="text-sky-300 font-bold tabular-nums">
-                                                +{act.masuk_num} {act.satuan || 'Unit'}
-                                            </span>
-                                        </div>
-                                        <div className="flex items-center justify-between text-[11px] text-slate-400">
-                                            <span>{act.nama_supplier || 'Tanpa Supplier'}</span>
-                                            <span>{act.tanggal_efektif || '-'}</span>
-                                        </div>
-                                    </div>
-                                ))}
-                                {summary.recentActivities.length === 0 && (
-                                    <div className="text-xs text-slate-500 py-8 text-center">
-                                        Belum ada aktivitas logistik terbaru.
-                                    </div>
-                                )}
-                            </div>
+                            <button
+                                type="button"
+                                onClick={() => loadLogistikData()}
+                                disabled={loading}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs text-slate-200 cursor-pointer"
+                            >
+                                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                                <span>Refresh</span>
+                            </button>
                         </div>
-                    </div>
 
-                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
-                        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <History className="w-4 h-4 text-blue-400" />
-                                <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                                    Riwayat Kedatangan Material
-                                </h3>
+                        {summary.byMaterialTypeChart.length === 0 ? (
+                            <div className="h-64 flex items-center justify-center text-xs text-slate-500">
+                                {loading
+                                    ? 'Memuat data grafik MOS...'
+                                    : 'Belum ada data MOS untuk ditampilkan pada grafik.'}
                             </div>
-                            <span className="text-xs text-slate-400">
-                                {enrichedMos.length} catatan
-                            </span>
-                        </div>
-                        <StableTableWrapper
-                            limit={overviewMosPagination.limit}
-                            totalItems={overviewMosPagination.total}
-                            totalPages={overviewMosPagination.totalPages}
-                        >
-                            <table className="simpro-table min-w-[820px] text-left text-xs text-slate-300">
-                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
-                                    <tr>
-                                        <th className="px-4 py-3 w-[14%]">Tanggal</th>
-                                        <th className="px-4 py-3 w-[30%]">Material</th>
-                                        <th className="px-4 py-3 w-[22%]">Supplier</th>
-                                        <th className="px-4 py-3 w-[17%]">Surat Jalan</th>
-                                        <th className="px-4 py-3 w-[17%] text-right">Jumlah</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-800/80">
-                                    {overviewMosPagination.paginatedItems.map((row) => (
-                                        <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
-                                            <td
-                                                className="px-4 py-3 whitespace-nowrap tabular-nums text-slate-300"
-                                                title={row.tanggal_efektif || ''}
-                                            >
-                                                {formatMosDate(row.tanggal_efektif)}
-                                            </td>
-                                            <td className="px-4 py-3 font-medium text-white">
-                                                <div className="break-words">
-                                                    {row.nama_material || '-'}
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-slate-300">
-                                                <div className="break-words">
-                                                    {row.nama_supplier || '-'}
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
-                                                <div className="break-words">
-                                                    {row.no_surat_jalan || '-'}
-                                                </div>
-                                            </td>
-                                            <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
-                                                <span className="text-sky-300 font-semibold">
-                                                    {formatMosQty(row.masuk_num)}
-                                                </span>{' '}
-                                                <span className="text-[11px] text-slate-400">
-                                                    {row.satuan || 'Unit'}
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                    {enrichedMos.length === 0 && (
-                                        <tr>
-                                            <td
-                                                colSpan={5}
-                                                className="px-4 py-6 text-center text-slate-500"
-                                            >
-                                                Belum ada riwayat kedatangan material.
-                                            </td>
-                                        </tr>
-                                    )}
-                                </tbody>
-                            </table>
-                        </StableTableWrapper>
-                        <TablePagination {...overviewMosPagination.paginationProps} />
+                        ) : (
+                            <div className="h-64 w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <BarChart data={summary.byMaterialTypeChart}>
+                                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                        <XAxis dataKey="material" stroke="#94a3b8" fontSize={11} />
+                                        <YAxis stroke="#94a3b8" fontSize={11} />
+                                        <Tooltip
+                                            contentStyle={{
+                                                backgroundColor: '#0b1220',
+                                                borderColor: '#334155',
+                                                borderRadius: '12px',
+                                                fontSize: '12px',
+                                            }}
+                                        />
+                                        <Legend wrapperStyle={{ fontSize: '12px' }} />
+                                        <Bar
+                                            dataKey="masuk"
+                                            name="Masuk"
+                                            fill="#38bdf8"
+                                            radius={[4, 4, 0, 0]}
+                                        />
+                                        <Bar
+                                            dataKey="terpakai"
+                                            name="Terpakai"
+                                            fill="#f59e0b"
+                                            radius={[4, 4, 0, 0]}
+                                        />
+                                        <Bar
+                                            dataKey="sisa"
+                                            name="Sisa"
+                                            fill="#10b981"
+                                            radius={[4, 4, 0, 0]}
+                                        />
+                                    </BarChart>
+                                </ResponsiveContainer>
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
@@ -1281,8 +1245,59 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 />
             )}
 
+            {/* 2B & 3. MOS MANAGEMENT — Referensi Logistik (Material Masuk + Kelola Material) */}
+            {isMosManagementView && (
+                <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-blue-500/15 border border-blue-500/25 flex items-center justify-center shrink-0">
+                            <Package className="w-4 h-4 text-blue-400" />
+                        </div>
+                        <div>
+                            <h2 className="text-sm font-bold text-white">MOS Management</h2>
+                            <p className="text-[11px] text-slate-400">
+                                Pencatatan material masuk (multi-item) dan pengelolaan data transaksi MOS.
+                            </p>
+                        </div>
+                    </div>
+                    <div
+                        role="tablist"
+                        aria-label="Submenu MOS Management"
+                        className="inline-flex p-1 rounded-xl bg-[#131c2e] border border-slate-800"
+                    >
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={effectiveMosTab === 'material-in'}
+                            onClick={() => setMosSubTab('material-in')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                effectiveMosTab === 'material-in'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-400 hover:text-white'
+                            }`}
+                        >
+                            <Truck className="w-3.5 h-3.5" />
+                            <span>Material Masuk</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={effectiveMosTab === 'materials'}
+                            onClick={() => setMosSubTab('materials')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                effectiveMosTab === 'materials'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-400 hover:text-white'
+                            }`}
+                        >
+                            <Boxes className="w-3.5 h-3.5" />
+                            <span>Kelola Material</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* 2B. KELOLA MATERIAL (BERBASIS TABEL MOS) */}
-            {activeSection === 'materials' && (
+            {isMosManagementView && effectiveMosTab === 'materials' && (
                 <div className="space-y-5">
                     <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-start gap-3">
@@ -1640,7 +1655,7 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
             )}
 
             {/* 3. MATERIAL INCOMING (/projects/:projectId/mos) */}
-            {activeSection === 'material-in' && (
+            {isMosManagementView && effectiveMosTab === 'material-in' && (
                 <PermissionGuard permission="mos.manage">
                     <form
                         onSubmit={handleSubmitIncoming}
@@ -2166,85 +2181,144 @@ export default function LogistikWorkspacePages({ section = 'overview' }) {
                 </div>
             )}
 
-            {/* 5. MOS RECAP */}
-            {activeSection === 'mos-recap' && (
-                <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                            <Layers className="w-4 h-4 text-emerald-400" />
-                            <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                                MOS Recap ({mosRecap.length} Jenis Material)
-                            </h3>
+            {/* 5. MATERIAL REPORT — Diselaraskan dengan Material Report Admin */}
+            {activeSection === 'reports' && (
+                <div className="space-y-6">
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                            <div className="flex items-center gap-2 text-white font-bold text-sm">
+                                <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                                <span>Material Report — {project?.nama_proyek || 'Proyek'}</span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-1">
+                                Unduh laporan rekonsiliasi stok MOS dalam format Excel (.xlsx) atau PDF.
+                            </p>
                         </div>
-                        <span className="text-xs text-slate-400">
-                            Proyek: {project?.nama_proyek || `#${projectId}`}
-                        </span>
+
+                        <div className="flex flex-wrap gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => handleExportReport('excel')}
+                                disabled={Boolean(exportingFormat)}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>
+                                    {exportingFormat === 'excel'
+                                        ? 'Mengunduh...'
+                                        : 'Export Excel (.xlsx)'}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleExportReport('pdf')}
+                                disabled={Boolean(exportingFormat)}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+                            >
+                                <Download className="w-4 h-4" />
+                                <span>
+                                    {exportingFormat === 'pdf' ? 'Mengunduh...' : 'Export PDF'}
+                                </span>
+                            </button>
+                        </div>
                     </div>
-                    <StableTableWrapper
-                        limit={mosRecapPagination.limit}
-                        totalItems={mosRecapPagination.total}
-                        totalPages={mosRecapPagination.totalPages}
-                    >
-                        <table className="simpro-table min-w-[880px] text-left text-xs text-slate-300">
-                            <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
-                                <tr>
-                                    <th className="px-4 py-3 w-[18%]">Proyek</th>
-                                    <th className="px-4 py-3 w-[11%]">Kode</th>
-                                    <th className="px-4 py-3 w-[26%]">Jenis / Nama Material</th>
-                                    <th className="px-4 py-3 w-[12%] text-right">Total Masuk</th>
-                                    <th className="px-4 py-3 w-[12%] text-right">Total Terpakai</th>
-                                    <th className="px-4 py-3 w-[12%] text-right">Sisa Material</th>
-                                    <th className="px-4 py-3 w-[9%] text-center">Satuan</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/80">
-                                {mosRecapPagination.paginatedItems.map((m) => (
-                                    <tr key={m.key} className="hover:bg-slate-900/40 transition-colors">
-                                        <td className="px-4 py-3 text-slate-200">
-                                            <div className="break-words">
-                                                {m.proyek_nama || '-'}
-                                            </div>
-                                        </td>
-                                        <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
-                                            <div className="break-words">
-                                                {m.kode_material || '-'}
-                                            </div>
-                                        </td>
-                                        <td className="px-4 py-3 font-semibold text-white">
-                                            <div className="break-words">
-                                                {m.nama_material || '-'}
-                                            </div>
-                                        </td>
-                                        <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
-                                            {formatMosQty(m.total_masuk)}
-                                        </td>
-                                        <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
-                                            {m.has_usage_data ? formatMosQty(m.total_terpakai) : '0'}
-                                        </td>
-                                        <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
-                                            {formatMosQty(m.sisa)}
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
-                                                {m.satuan || 'Unit'}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))}
-                                {mosRecap.length === 0 && (
+
+                    <div className="bg-[#0e1626] border border-slate-800 rounded-2xl overflow-hidden">
+                        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                            <div className="relative flex-1 min-w-[220px] max-w-sm">
+                                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                    type="text"
+                                    value={reportSearch}
+                                    onChange={(e) => setReportSearch(e.target.value)}
+                                    placeholder="Cari kode, nama material, satuan..."
+                                    className="w-full bg-[#131c2e] border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                                />
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <select
+                                    value={reportSortBy}
+                                    onChange={(e) => setReportSortBy(e.target.value)}
+                                    aria-label="Urutkan laporan material"
+                                    className="bg-[#131c2e] border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+                                >
+                                    <option value="newest">Terbaru</option>
+                                    <option value="name_asc">Nama Material (A-Z)</option>
+                                    <option value="masuk_desc">Masuk Terbanyak</option>
+                                    <option value="sisa_desc">Sisa Terbanyak</option>
+                                </select>
+                                <button
+                                    type="button"
+                                    onClick={() => loadLogistikData()}
+                                    disabled={loading}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs text-slate-200 cursor-pointer"
+                                >
+                                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                                    <span>Refresh</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <StableTableWrapper
+                            limit={reportMosPagination.limit}
+                            totalItems={reportMosPagination.total}
+                            totalPages={reportMosPagination.totalPages}
+                        >
+                            <table className="simpro-table min-w-[780px] text-left text-xs text-slate-300">
+                                <thead className="bg-[#131c2e] text-slate-400 uppercase text-[11px] tracking-wide">
                                     <tr>
-                                        <td
-                                            colSpan={7}
-                                            className="px-4 py-6 text-center text-slate-500"
-                                        >
-                                            Belum ada data rekap MOS.
-                                        </td>
+                                        <th className="px-4 py-3 w-[14%]">Kode</th>
+                                        <th className="px-4 py-3 w-[34%]">Nama Material</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Masuk</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Terpakai</th>
+                                        <th className="px-4 py-3 w-[14%] text-right">Sisa</th>
+                                        <th className="px-4 py-3 w-[10%] text-center">Satuan</th>
                                     </tr>
-                                )}
-                            </tbody>
-                        </table>
-                    </StableTableWrapper>
-                    <TablePagination {...mosRecapPagination.paginationProps} />
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/80">
+                                    {reportMosPagination.paginatedItems.map((row) => (
+                                        <tr key={row.id} className="hover:bg-slate-900/40 transition-colors">
+                                            <td className="px-4 py-3 font-mono text-[11px] text-cyan-300/90">
+                                                <div className="break-words">
+                                                    {row.kode_material || '-'}
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3 font-semibold text-white">
+                                                <div className="break-words">
+                                                    {row.nama_material || '-'}
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3 text-right font-semibold text-sky-300 tabular-nums whitespace-nowrap">
+                                                {formatMosQty(row.masuk_num)}
+                                            </td>
+                                            <td className="px-4 py-3 text-right text-amber-300 tabular-nums whitespace-nowrap">
+                                                {formatMosQty(row.terpakai_num ?? 0)}
+                                            </td>
+                                            <td className="px-4 py-3 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap">
+                                                {formatMosQty(row.sisa_num)}
+                                            </td>
+                                            <td className="px-4 py-3 text-center">
+                                                <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700/80 text-[11px] font-medium text-slate-200 whitespace-nowrap">
+                                                    {row.satuan || 'Unit'}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                    {filteredReportRows.length === 0 && (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                className="px-4 py-6 text-center text-slate-500"
+                                            >
+                                                Belum ada data MOS untuk dilaporkan.
+                                            </td>
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                        </StableTableWrapper>
+                        <TablePagination {...reportMosPagination.paginationProps} />
+                    </div>
                 </div>
             )}
 
