@@ -1,6 +1,9 @@
 import axios from 'axios';
 
-const rawApiBase = String(import.meta.env.VITE_API_BASE_URL ?? '').trim();
+const rawApiBase = String(import.meta.env.VITE_API_BASE_URL ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '');
 export const API_BASE = rawApiBase;
 
 const LEGACY_ACCESS_TOKEN_KEY = 'simpro_access_token';

@@ -11,6 +11,10 @@ const RESET_WINDOW_MS = 15 * 60 * 1000; // 15 menit
 const RESET_MAX_ATTEMPTS_PER_IP = 10;
 
 function extractClientIp(req) {
+    const cfIp = req.headers['cf-connecting-ip'];
+    if (typeof cfIp === 'string' && cfIp.trim()) {
+        return cfIp.trim().slice(0, 64);
+    }
     const forwarded = req.headers['x-forwarded-for'];
     if (typeof forwarded === 'string' && forwarded.trim()) {
         return forwarded.split(',')[0].trim().slice(0, 64);

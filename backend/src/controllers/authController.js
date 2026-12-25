@@ -876,14 +876,11 @@ function resolveAppBaseUrl() {
     .split(',')
     .map((s) => s.trim())
     .find(Boolean);
-  const fromRailway = process.env.RAILWAY_PUBLIC_DOMAIN
-    ? `https://${String(process.env.RAILWAY_PUBLIC_DOMAIN).trim()}`
-    : '';
   const fallback =
     String(process.env.NODE_ENV || '').toLowerCase() === 'production'
       ? ''
       : 'http://localhost:5173';
-  const raw = fromAppUrl || fromClientUrl || fromRailway || fallback;
+  const raw = fromAppUrl || fromClientUrl || fallback;
   return String(raw || '').replace(/\/+$/, '');
 }
 

@@ -206,14 +206,11 @@ async function sendDirectInvitationEmail({ invitedEmail, project, inviterName, f
         .split(',')
         .map((s) => s.trim())
         .find(Boolean);
-    const fromRailway = process.env.RAILWAY_PUBLIC_DOMAIN
-        ? `https://${String(process.env.RAILWAY_PUBLIC_DOMAIN).trim()}`
-        : '';
     const devFallback =
         String(process.env.NODE_ENV || '').toLowerCase() === 'production'
             ? ''
             : 'http://localhost:5173';
-    const appUrl = String(fromAppUrl || fromClientUrl || fromRailway || devFallback).replace(
+    const appUrl = String(fromAppUrl || fromClientUrl || devFallback).replace(
         /\/+$/,
         ''
     );
